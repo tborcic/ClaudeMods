@@ -29,7 +29,7 @@ A button above the prompt box that rewrites your rough draft into a clearer one.
 - `Suggest prompt` drafts a next prompt from the assistant's latest reply and puts it in the box for you to edit or send. The box's earlier text is kept for `Undo`. The reply is sent to the chosen model, and nothing is written to the log but counts.
 - Hotkeys `i`, `s` and `u` work while the band above the prompt has focus.
 
-Options: show the button on/off, show Suggest prompt on/off, model for the rewrite (sonnet, haiku or opus), log file on/off.
+Options: show the button on/off, show Suggest prompt on/off, model for the rewrite and a separate model for Suggest prompt (haiku, sonnet or opus; both default to haiku), log file on/off.
 
 ### usage-glance
 

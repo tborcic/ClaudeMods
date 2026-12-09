@@ -4,6 +4,7 @@ import type { Register } from 'claude-code'
 const MOD = 'prompt-polish'
 const original = atom({ plugin: 'prompt-polish', key: 'original' } as const, null)
 const isBusy = atom({ plugin: 'prompt-polish', key: 'isBusy' } as const, false)
+const isSuggesting = atom({ plugin: 'prompt-polish', key: 'isSuggesting' } as const, false)
 
 const TIMEOUT_MS = 60000
 const LOG_MAX = 200000 // characters kept in the log file
@@ -83,7 +84,7 @@ async function polish($: any, draft: string, model: string): Promise<string> {
     await note($, 'skipped, draft is empty')
     return 'Type a prompt first'
   }
-  if (await read($, isBusy)) {
+  if ((await read($, isBusy)) || (await read($, isSuggesting))) {
     await note($, 'skipped, a rewrite is already running')
     return 'Already improving'
   }
@@ -120,11 +121,11 @@ async function polish($: any, draft: string, model: string): Promise<string> {
 // Offers a next prompt drawn from the assistant's latest reply. It fills the
 // box like a rewrite does, and keeps what was there so Undo can bring it back.
 async function suggest($: any, model: string): Promise<string> {
-  if (await read($, isBusy)) {
+  if ((await read($, isBusy)) || (await read($, isSuggesting))) {
     await note($, "suggest skipped, a rewrite is already running")
     return "Already working"
   }
-  await update($, isBusy, () => true)
+  await update($, isSuggesting, () => true)
   try {
     const rows = await $.session.messages({ last: 20 })
     if (!Array.isArray(rows)) {
@@ -161,12 +162,13 @@ async function suggest($: any, model: string): Promise<string> {
     await note($, `suggest failed: ${String(err)}`)
     return "Could not suggest a prompt"
   } finally {
-    await update($, isBusy, () => false)
+    await update($, isSuggesting, () => false)
   }
 }
 
 export const register: Register = (on, options) => {
-  const model = String(options.model ?? 'sonnet')
+  const model = String(options.model ?? 'haiku')
+  const suggestModel = String(options.suggestModel ?? 'haiku')
   isLogOn = options.logFile !== false
 
   on('session.start', async ($, e, next) => {
@@ -177,7 +179,8 @@ export const register: Register = (on, options) => {
     // A reload keeps `$.state`, but an unfinished rewrite does not survive it:
     // clear the flag it would have cleared.
     await update($, isBusy, () => false)
-    await note($, `loaded: button=${options.enabled !== false} model=${model}`)
+    await update($, isSuggesting, () => false)
+    await note($, `loaded: button=${options.enabled !== false} model=${model} suggestModel=${suggestModel}`)
     return next(e)
   })
 
@@ -215,6 +218,7 @@ export const register: Register = (on, options) => {
     }
     const saved = await read($, original)
     const busy = await read($, isBusy)
+    const suggesting = await read($, isSuggesting)
     const { Box, Button, Text } = $.ui.resolve(e)
 
     return (
@@ -232,11 +236,11 @@ export const register: Register = (on, options) => {
         {hasSuggest ? (
           <Button
             key="suggest"
-            label="Suggest prompt"
+            label={suggesting ? "Suggesting…" : "Suggest prompt"}
             hotkey="s"
             onPress={async () => {
               await note($, "suggest button pressed")
-              $.ui.toast(await suggest($, model))
+              $.ui.toast(await suggest($, suggestModel))
             }}
           />
         ) : null}
