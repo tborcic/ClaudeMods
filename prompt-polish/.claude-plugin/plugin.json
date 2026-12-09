@@ -1,6 +1,6 @@
 {
   "name": "prompt-polish",
-  "version": "0.1.0",
+  "version": "0.3.1",
   "description": "A button above the prompt that rewrites your rough draft into a clearer one, for you to review before sending.",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -8,6 +8,12 @@
       "type": "boolean",
       "title": "Show the Improve prompt button",
       "description": "Show a button above the prompt that rewrites your draft. You still review and send it yourself.",
+      "default": true
+    },
+    "logFile": {
+      "type": "boolean",
+      "title": "Write a log file",
+      "description": "Write each rewrite, skip and failure to mod-logs/prompt-polish.log in the Claude config folder. Draft text is never written.",
       "default": true
     },
     "model": {

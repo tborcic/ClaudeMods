@@ -9,7 +9,7 @@ export type Decision = {
   agent: string
   /** The task description, cut short. */
   task: string
-  /** The model the call runs on; null when the agent keeps its own. */
+  /** The model the call runs on; null when the router set none (the agent's own or the default). */
   model: string | null
   outcome: Outcome
   /** One short reason, for example "design/review keyword". */
@@ -18,6 +18,11 @@ export type Decision = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'model-router': { decisions: Shaped<Decision[]> }
+    'model-router': {
+      /** Calls that ran, newest last, for the dashboard. */
+      decisions: Shaped<Decision[]>
+      /** Rewritten calls that have not run yet; one sent again claims its entry. */
+      pending: Shaped<Decision[]>
+    }
   }
 }

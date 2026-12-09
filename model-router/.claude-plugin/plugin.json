@@ -1,6 +1,6 @@
 {
   "name": "model-router",
-  "version": "0.3.0",
+  "version": "0.5.1",
   "description": "Chooses haiku, sonnet or opus for each subagent task; leaves agents that already have a model alone. /model-router opens a dashboard of its decisions.",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -15,6 +15,18 @@
       "title": "Agent types left alone",
       "description": "Comma-separated agent types that keep their own model (for example scout,builder).",
       "default": "scout,builder"
+    },
+    "dashboard": {
+      "type": "boolean",
+      "title": "Keep the dashboard",
+      "description": "Record each routing decision and allow /model-router to open the dashboard.",
+      "default": true
+    },
+    "logFile": {
+      "type": "boolean",
+      "title": "Write a log file",
+      "description": "Write each decision, skip and failure to mod-logs/model-router.log in the Claude config folder. No task or prompt text is written.",
+      "default": true
     },
     "useRules": {
       "type": "boolean",

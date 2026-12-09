@@ -12,11 +12,11 @@ Chooses a model (haiku, sonnet or opus) for each subagent task.
 - If an Agent call has no `model`, it picks one: keyword rules first (design or review words go to opus, short read-only lookups to haiku), then a Haiku classifier.
 - Leaves alone calls that already set a `model`, `fork` agents, and the agent types in the skip list.
 - Shows `routed: <tier>` in the status line.
-- `/model-router` opens a dashboard: whether the router is on, headline counts (started, routed, chosen by Claude, left alone), a bar chart of the models used, and the latest decisions with the reason for each. It keeps the latest 300 decisions of the session, and `Clear` empties the list.
+- `/model-router` opens a dashboard: whether the router is on, headline counts (started, routed, chosen by Claude, left alone), a bar chart of the models used, and the latest decisions with the reason for each. It keeps the latest 300 decisions of the session (the header says so once the list is full), and `Clear` empties the list. A call is counted only once it has run.
 
-Options: route on/off, agent types left alone (default `scout,builder`), keyword rules on/off.
+Options: route on/off, agent types left alone (default `scout,builder`), keyword rules on/off, dashboard on/off (off stops recording and `/model-router` says so), log file on/off.
 
-Under auto permission mode, a rewritten call may need to be sent a second time before it runs.
+Under auto permission mode, a rewritten call may need to be sent a second time before it runs. The second send is counted once, with the decision that rewrote it.
 
 ### prompt-polish
 
@@ -24,10 +24,15 @@ A button above the prompt box that rewrites your rough draft into a clearer one.
 
 - `Improve prompt` replaces the draft in the box. It does not send it; you review and send.
 - `Undo` restores the original draft. It goes away once you send a prompt.
-- `/polish` does the same from the keyboard, but a slash command may clear the draft first, so the button is the reliable route.
+- `/polish some rough text` rewrites the text after the command. With nothing after it, it uses the draft in the box, but a slash command may clear the box first, so the button is the reliable route.
+- A rewrite that hits the length cap is thrown away and your draft is kept. Both the button and `/polish` follow the show-button setting.
 - Hotkeys `i` and `u` work while the band above the prompt has focus.
 
-Options: show the button on/off, model for the rewrite (sonnet, haiku or opus).
+Options: show the button on/off, model for the rewrite (sonnet, haiku or opus), log file on/off.
+
+## Logs
+
+Each mod writes its own log, `mod-logs/<mod>.log` inside the Claude config folder (`~/.claude`), newest line last, cut back to about 200,000 characters. A line is a timestamp and a short event: loaded, every agent call and the decision, every skip and failure, every rewrite and its length. Task descriptions and draft text are never written. Each mod has a "Write a log file" option (on by default). The same lines also go to Claude Code's debug log.
 
 ## Installing
 
