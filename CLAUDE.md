@@ -13,6 +13,7 @@ Mods (plugins that change Claude Code's own behaviour or interface), one folder 
 
 - `model-router`: picks haiku, sonnet or opus for subagents (keyword rules, then a Haiku classifier), skips agents that keep their own model, and records each decision for the `/model-router` dashboard pane.
 - `prompt-polish`: `Improve prompt` button above the prompt box, `Undo`, and `/polish`.
+- `usage-glance`: one-line usage band above the prompt (context, plan limits, cost, cache) kept fresh by the `session.measure` hook, and `/glance` for a pane (the name `/usage` is the built-in and is refused) with every figure from `$.session.usage({ breakdown: 'summary' })`. The band reads the saved snapshot; the pane asks the engine at render time (a render only reads).
 - The engine generates `.claude-plugin/types/` and `tsconfig.json` inside a loaded mod. They are git-ignored; do not commit or hand-edit them.
 
 ## How a mod gets loaded (read this first)

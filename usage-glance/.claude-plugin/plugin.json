@@ -1,0 +1,26 @@
+{
+  "name": "usage-glance",
+  "version": "0.2.0",
+  "description": "One compact line above the prompt with context fill, plan limits, cost and prompt cache, plus /glance for every figure the engine has.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "enabled": {
+      "type": "boolean",
+      "title": "Show the usage line",
+      "description": "Show context, plan limits, cost and cache in one line above the prompt.",
+      "default": true
+    },
+    "dashboard": {
+      "type": "boolean",
+      "title": "Enable /glance",
+      "description": "Let /glance open a pane with every figure, including the context breakdown.",
+      "default": true
+    },
+    "logFile": {
+      "type": "boolean",
+      "title": "Write a log file",
+      "description": "Write loads, skips and failures to mod-logs/usage-glance.log in the Claude config folder. No figures or text from your session are written.",
+      "default": true
+    }
+  }
+}
