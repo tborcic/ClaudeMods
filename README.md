@@ -1,0 +1,42 @@
+# ClaudeMods
+
+Small mods for Claude Code. Each folder is one mod: `.claude-plugin/plugin.json`, `hooks/hooks.json` and a hooks module.
+
+## Mods
+
+### model-router
+
+Chooses a model (haiku, sonnet or opus) for each subagent task.
+
+- Adds a short rule to the system prompt telling Claude to set the Agent tool's `model` when it delegates.
+- If an Agent call has no `model`, it picks one: keyword rules first (design or review words go to opus, short read-only lookups to haiku), then a Haiku classifier.
+- Leaves alone calls that already set a `model`, `fork` agents, and the agent types in the skip list.
+- Shows `routed: <tier>` in the status line.
+- `/model-router` opens a dashboard: whether the router is on, headline counts (started, routed, chosen by Claude, left alone), a bar chart of the models used, and the latest decisions with the reason for each. It keeps the latest 300 decisions of the session, and `Clear` empties the list.
+
+Options: route on/off, agent types left alone (default `scout,builder`), keyword rules on/off.
+
+Under auto permission mode, a rewritten call may need to be sent a second time before it runs.
+
+### prompt-polish
+
+A button above the prompt box that rewrites your rough draft into a clearer one.
+
+- `Improve prompt` replaces the draft in the box. It does not send it; you review and send.
+- `Undo` restores the original draft. It goes away once you send a prompt.
+- `/polish` does the same from the keyboard, but a slash command may clear the draft first, so the button is the reliable route.
+- Hotkeys `i` and `u` work while the band above the prompt has focus.
+
+Options: show the button on/off, model for the rewrite (sonnet, haiku or opus).
+
+## Installing
+
+Mods load from the mods folder of a session, `~/.claude/dev-mods/<session-id>/`, once mod hot-reloading is on for that session. The folder is named after the session ID, so after a session ID changes (for example resuming in a new session), copy the mod folders into the new one.
+
+To load a mod without the session folder, start Claude Code with `--plugin-dir <mod folder>`.
+
+## Notes
+
+- The engine writes `.claude-plugin/types/` and `tsconfig.json` into a loaded mod. They are generated and kept out of git.
+- A function that is passed the engine handle `$` must be declared at the top level of the module file (or imported), not inside `register`; otherwise the engine refuses the change and keeps the earlier version running.
+- Not tested: `/polish`, and the `i` and `u` hotkeys.

@@ -1,0 +1,26 @@
+{
+  "name": "model-router",
+  "version": "0.3.0",
+  "description": "Chooses haiku, sonnet or opus for each subagent task; leaves agents that already have a model alone. /model-router opens a dashboard of its decisions.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "enabled": {
+      "type": "boolean",
+      "title": "Route subagent models",
+      "description": "Pick haiku, sonnet or opus for subagents that have no model set.",
+      "default": true
+    },
+    "skipAgents": {
+      "type": "string",
+      "title": "Agent types left alone",
+      "description": "Comma-separated agent types that keep their own model (for example scout,builder).",
+      "default": "scout,builder"
+    },
+    "useRules": {
+      "type": "boolean",
+      "title": "Keyword rules before the classifier",
+      "description": "Send design/review tasks to opus and short read-only lookups to haiku without asking the classifier.",
+      "default": true
+    }
+  }
+}

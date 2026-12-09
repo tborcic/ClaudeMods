@@ -1,0 +1,21 @@
+{
+  "name": "prompt-polish",
+  "version": "0.1.0",
+  "description": "A button above the prompt that rewrites your rough draft into a clearer one, for you to review before sending.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "enabled": {
+      "type": "boolean",
+      "title": "Show the Improve prompt button",
+      "description": "Show a button above the prompt that rewrites your draft. You still review and send it yourself.",
+      "default": true
+    },
+    "model": {
+      "type": "string",
+      "title": "Model for the rewrite",
+      "description": "Which model rewrites the draft.",
+      "options": ["sonnet", "haiku", "opus"],
+      "default": "sonnet"
+    }
+  }
+}
