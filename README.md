@@ -26,9 +26,10 @@ A button above the prompt box that rewrites your rough draft into a clearer one.
 - `Undo` restores the original draft. It goes away once you send a prompt.
 - `/polish some rough text` rewrites the text after the command. With nothing after it, it uses the draft in the box, but a slash command may clear the box first, so the button is the reliable route.
 - A rewrite that hits the length cap is thrown away and your draft is kept. Both the button and `/polish` follow the show-button setting.
-- Hotkeys `i` and `u` work while the band above the prompt has focus.
+- `Suggest prompt` drafts a next prompt from the assistant's latest reply and puts it in the box for you to edit or send. The box's earlier text is kept for `Undo`. The reply is sent to the chosen model, and nothing is written to the log but counts.
+- Hotkeys `i`, `s` and `u` work while the band above the prompt has focus.
 
-Options: show the button on/off, model for the rewrite (sonnet, haiku or opus), log file on/off.
+Options: show the button on/off, show Suggest prompt on/off, model for the rewrite (sonnet, haiku or opus), log file on/off.
 
 ### usage-glance
 
@@ -50,4 +51,4 @@ To load a mod without the session folder, start Claude Code with `--plugin-dir <
 
 - The engine writes `.claude-plugin/types/` and `tsconfig.json` into a loaded mod. They are generated and kept out of git.
 - A function that is passed the engine handle `$` must be declared at the top level of the module file (or imported), not inside `register`; otherwise the engine refuses the change and keeps the earlier version running.
-- Not tested: `/polish`, and the `i` and `u` hotkeys.
+- Not tested: `/polish`, the hotkeys, and `Suggest prompt` (new).

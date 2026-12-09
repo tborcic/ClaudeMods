@@ -15,6 +15,14 @@ const SYSTEM = [
   'Answer with the rewritten prompt alone, no preface, no quotes, no commentary.',
 ].join(' ')
 
+const SUGGEST_SYSTEM = [
+  "You write the next prompt a user could send to a coding assistant, based on the assistant's last reply.",
+  "Write it in the user's voice, as one clear request that follows naturally from that reply: the most useful next step.",
+  "Use only what the reply mentions. Do not invent files, names or requirements.",
+  "Answer with the prompt alone, no preface, no quotes, no commentary.",
+].join(" ")
+const REPLY_MAX = 12000 // characters of the last reply sent to the model
+
 const two = (n: number) => String(n).padStart(2, '0')
 
 function stamp(ms: number): string {
@@ -109,6 +117,54 @@ async function polish($: any, draft: string, model: string): Promise<string> {
   }
 }
 
+// Offers a next prompt drawn from the assistant's latest reply. It fills the
+// box like a rewrite does, and keeps what was there so Undo can bring it back.
+async function suggest($: any, model: string): Promise<string> {
+  if (await read($, isBusy)) {
+    await note($, "suggest skipped, a rewrite is already running")
+    return "Already working"
+  }
+  await update($, isBusy, () => true)
+  try {
+    const rows = await $.session.messages({ last: 20 })
+    if (!Array.isArray(rows)) {
+      await note($, "suggest failed, the conversation could not be read")
+      return "Could not read the last response"
+    }
+    const reply = [...rows].reverse().find((m: any) => m.role === "assistant" && String(m.text).trim() !== "")
+    if (reply === undefined) {
+      await note($, "suggest skipped, no response to build on")
+      return "No response to build on yet"
+    }
+    const text = String(reply.text).slice(-REPLY_MAX)
+    const maxTokens = 1024
+    await note($, `suggest start, reply ${text.length} chars, model ${model}`)
+    const r = await $.model.complete({ model, system: SUGGEST_SYSTEM, prompt: text, maxTokens, timeoutMs: TIMEOUT_MS, thinking: false })
+    if (!r.isAnswered || r.text.trim() === "") {
+      await note($, `suggest failed, ${r.isAnswered ? "empty reply" : String(r.reason)}`)
+      return "Could not suggest a prompt"
+    }
+    if (r.usage.output_tokens >= maxTokens) {
+      await note($, `suggest failed, the reply hit the ${maxTokens}-token cap`)
+      return "The suggestion was cut off, so it was dropped"
+    }
+    const before = (await $.prompt.read()).text
+    const filled = await $.prompt.fill({ text: r.text.trim(), mode: "replace" })
+    if (!filled.isFilled) {
+      await note($, "suggest failed, the box could not be filled")
+      return "Could not fill the prompt box"
+    }
+    await update($, original, () => before)
+    await note($, `suggest done, ${r.text.length} chars, ${r.usage.output_tokens} output tokens, box had ${before.length} chars`)
+    return "Suggested a prompt: edit it or send it"
+  } catch (err) {
+    await note($, `suggest failed: ${String(err)}`)
+    return "Could not suggest a prompt"
+  } finally {
+    await update($, isBusy, () => false)
+  }
+}
+
 export const register: Register = (on, options) => {
   const model = String(options.model ?? 'sonnet')
   isLogOn = options.logFile !== false
@@ -152,6 +208,7 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const hasSuggest = options.suggest !== false
     if (options.enabled === false) {
       $.ui.log('prompt-polish: button hidden, option off', { to: 'debug' })
       return next(e)
@@ -161,7 +218,7 @@ export const register: Register = (on, options) => {
     const { Box, Button, Text } = $.ui.resolve(e)
 
     return (
-      <Box>
+      <Box gap={2}>
         <Button
           key="polish"
           label={busy ? 'Improving…' : 'Improve prompt'}
@@ -172,10 +229,21 @@ export const register: Register = (on, options) => {
             $.ui.toast(await polish($, text, model))
           }}
         />
+        {hasSuggest ? (
+          <Button
+            key="suggest"
+            label="Suggest prompt"
+            hotkey="s"
+            onPress={async () => {
+              await note($, "suggest button pressed")
+              $.ui.toast(await suggest($, model))
+            }}
+          />
+        ) : null}
         {saved !== null ? (
           <Button
             key="undo"
-            label=" Undo"
+            label="Undo"
             hotkey="u"
             onPress={async () => {
               const back = await read($, original)
