@@ -1,6 +1,6 @@
 {
   "name": "model-router",
-  "version": "0.5.1",
+  "version": "0.6.2",
   "description": "Chooses haiku, sonnet or opus for each subagent task; leaves agents that already have a model alone. /model-router opens a dashboard of its decisions.",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -20,6 +20,12 @@
       "type": "boolean",
       "title": "Keep the dashboard",
       "description": "Record each routing decision and allow /model-router to open the dashboard.",
+      "default": true
+    },
+    "overview": {
+      "type": "boolean",
+      "title": "Show the overview line",
+      "description": "Show a one-line summary of the router above the prompt, below the other mods' lines: on or off, subagents counted and models used.",
       "default": true
     },
     "logFile": {

@@ -23,13 +23,17 @@ function stamp(ms: number): string {
 // holds loads, skips and failures, never a figure or text from the session.
 let isLogOn = true
 let logRoot: string | undefined
+// First 8 characters of the session ID, so lines from different sessions can be told apart.
+let logTag = '--------'
 let logChain: Promise<void> = Promise.resolve()
 
 // Declared at the top of the file: the engine only lets `$` be passed to a
 // function declared here (or imported), not to one inside `register`.
-async function appendLine($: any, line: string): Promise<void> {
+async function appendLine($: any, when: string, what: string): Promise<void> {
   if (logRoot === undefined) {
     const info = await $.session.info()
+    const id = /([^\\/]+)\.jsonl$/.exec(String(info.transcriptPath ?? ''))
+    if (id !== null) logTag = id[1].slice(0, 8)
     // The config folder is everything before the last "projects" folder.
     const m = /^(.*)[\\/]projects[\\/]/.exec(String(info.transcriptPath ?? ''))
     if (m === null) {
@@ -42,7 +46,7 @@ async function appendLine($: any, line: string): Promise<void> {
   if (logRoot === '') return
   const path = `${logRoot}/${MOD}.log`
   const old: string = (await $.fs.exists(path)) ? await $.fs.read(path) : ''
-  let text = old + line
+  let text = `${old}${when} [${logTag}] ${what}\n`
   if (text.length > LOG_MAX) {
     text = text.slice(text.length - LOG_MAX)
     const cut = text.indexOf('\n')
@@ -56,10 +60,10 @@ async function note($: any, text: string): Promise<void> {
   $.ui.log(`${MOD}: ${text}`, { to: 'debug' })
   if (!isLogOn) return
   const at: number = await $.clock.now()
-  const line = `${stamp(at)} ${text}\n`
+  const when = stamp(at)
   // Awaited: `$` may stop answering once the hook returns, so the write finishes inside it.
   logChain = logChain
-    .then(() => appendLine($, line))
+    .then(() => appendLine($, when, text))
     .catch(err => {
       $.ui.log(`${MOD}: log file write failed: ${String(err)}`, { to: 'debug' })
     })

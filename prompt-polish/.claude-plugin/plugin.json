@@ -1,6 +1,6 @@
 {
   "name": "prompt-polish",
-  "version": "0.5.0",
+  "version": "0.6.1",
   "description": "A button above the prompt that rewrites your rough draft into a clearer one, for you to review before sending.",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -12,8 +12,8 @@
     },
     "suggest": {
       "type": "boolean",
-      "title": "Show the Suggest prompt button",
-      "description": "Add a button that drafts a next prompt from the assistant's last response and puts it in the prompt box.",
+      "title": "Show the Suggest and context buttons",
+      "description": "Add Suggest prompt (drafts a next prompt from the last response) and Improve with context (rewrites your draft using the last response).",
       "default": true
     },
     "logFile": {

@@ -1,6 +1,6 @@
 {
   "name": "usage-glance",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "One compact line above the prompt with context fill, plan limits, cost and prompt cache, plus /glance for every figure the engine has.",
   "types": "./types/index.d.ts",
   "userConfig": {

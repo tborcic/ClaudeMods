@@ -73,13 +73,17 @@ type Ran = { deny?: string; isError?: boolean }
 // holds names, models, reasons and lengths, never a task or a prompt.
 let isLogOn = true
 let logRoot: string | undefined
+// First 8 characters of the session ID, so lines from different sessions can be told apart.
+let logTag = '--------'
 let logChain: Promise<void> = Promise.resolve()
 
 // Declared at the top of the file: the engine only lets `$` be passed to a
 // function declared here (or imported), not to one inside `register`.
-async function appendLine($: any, line: string): Promise<void> {
+async function appendLine($: any, when: string, what: string): Promise<void> {
   if (logRoot === undefined) {
     const info = await $.session.info()
+    const id = /([^\\/]+)\.jsonl$/.exec(String(info.transcriptPath ?? ''))
+    if (id !== null) logTag = id[1].slice(0, 8)
     // The config folder is everything before the last "projects" folder.
     const m = /^(.*)[\\/]projects[\\/]/.exec(String(info.transcriptPath ?? ''))
     if (m === null) {
@@ -92,7 +96,7 @@ async function appendLine($: any, line: string): Promise<void> {
   if (logRoot === '') return
   const path = `${logRoot}/${MOD}.log`
   const old: string = (await $.fs.exists(path)) ? await $.fs.read(path) : ''
-  let text = old + line
+  let text = `${old}${when} [${logTag}] ${what}\n`
   if (text.length > LOG_MAX) {
     text = text.slice(text.length - LOG_MAX)
     const cut = text.indexOf('\n')
@@ -106,10 +110,10 @@ async function note($: any, text: string): Promise<void> {
   $.ui.log(`${MOD}: ${text}`, { to: 'debug' })
   if (!isLogOn) return
   const at: number = await $.clock.now()
-  const line = `${stamp(at)} ${text}\n`
+  const when = stamp(at)
   // Awaited: `$` may stop answering once the hook returns, so the write finishes inside it.
   logChain = logChain
-    .then(() => appendLine($, line))
+    .then(() => appendLine($, when, text))
     .catch(err => {
       $.ui.log(`${MOD}: log file write failed: ${String(err)}`, { to: 'debug' })
     })
@@ -165,6 +169,7 @@ export const register: Register = (on, options) => {
   const isOn = options.enabled !== false
   const hasRules = options.useRules !== false
   const hasDashboard = options.dashboard !== false
+  const hasOverview = options.overview !== false
   isLogOn = options.logFile !== false
 
   on('session.start', async ($, e, next) => {
@@ -263,6 +268,45 @@ export const register: Register = (on, options) => {
       await note($, `failed: ${String(err)}`)
       return left('routing failed')
     }
+  })
+
+  // One short line above the prompt; /model-router has the full dashboard.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (!hasOverview) {
+      $.ui.log('model-router: overview hidden, option off', { to: 'debug' })
+      return next(e)
+    }
+    const { Box, Text } = $.ui.resolve(e)
+    const list = await read($, decisions)
+    const n = (tier: string) => list.filter(d => d.model === tier).length
+    const nRouted = list.filter(d => d.outcome === 'rule' || d.outcome === 'classifier').length
+
+    return (
+      <Box gap={2}>
+        <Box>
+          <Text dimColor>Router </Text>
+          <Text color={isOn ? 'success' : 'warning'}>{isOn ? 'on' : 'off'}</Text>
+        </Box>
+        {list.length === 0 ? (
+          <Text dimColor>no subagents yet</Text>
+        ) : (
+          <Box gap={2}>
+            <Text>{`${list.length} subagents, ${nRouted} routed`}</Text>
+            <Text dimColor>{`haiku ${n('haiku')} · sonnet ${n('sonnet')} · opus ${n('opus')}`}</Text>
+          </Box>
+        )}
+        <Text dimColor>/model-router for details</Text>
+      </Box>
+    )
+  })
+
+  // Put this mod's row last, so it sits below the other mods' rows, next to the prompt.
+  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => {
+    if (!hasOverview) return next(e)
+    const rows = e.props.rows
+    const mine = rows.filter(r => r.plugin === $.plugin.name)
+    const others = rows.filter(r => r.plugin !== $.plugin.name)
+    return next({ ...e, props: { ...e.props, rows: [...others, ...mine] } })
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

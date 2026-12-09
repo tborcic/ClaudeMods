@@ -4,6 +4,7 @@ import type { Register } from 'claude-code'
 const MOD = 'prompt-polish'
 const original = atom({ plugin: 'prompt-polish', key: 'original' } as const, null)
 const isBusy = atom({ plugin: 'prompt-polish', key: 'isBusy' } as const, false)
+const isContexting = atom({ plugin: 'prompt-polish', key: 'isContexting' } as const, false)
 const isSuggesting = atom({ plugin: 'prompt-polish', key: 'isSuggesting' } as const, false)
 
 const TIMEOUT_MS = 60000
@@ -22,6 +23,13 @@ const SUGGEST_SYSTEM = [
   "Use only what the reply mentions. Do not invent files, names or requirements.",
   "Answer with the prompt alone, no preface, no quotes, no commentary.",
 ].join(" ")
+const CONTEXT_SYSTEM = [
+  "Rewrite the user's rough draft prompt into a clear, specific prompt for a coding assistant, using the assistant's last reply as context.",
+  "Resolve vague references in the draft (\"that\", \"the second one\", \"fix it\") to what the reply actually says. Keep the user's intent and every detail they gave.",
+  "Use only what the reply and the draft mention. Do not invent files, names or requirements.",
+  "Examples. Reply listed options 1 to 3; draft \"do the second one\" becomes \"Implement option 2 from your last reply: add the retry wrapper in client.ts.\" Reply reported a failing test; draft \"fix it\" becomes \"Fix the failing parseDate test you reported by handling empty strings.\"",
+  "Answer with the rewritten prompt alone, no preface, no quotes, no commentary.",
+].join(" ")
 const REPLY_MAX = 12000 // characters of the last reply sent to the model
 
 const two = (n: number) => String(n).padStart(2, '0')
@@ -36,13 +44,17 @@ function stamp(ms: number): string {
 // holds names, lengths and errors, never the text of a draft.
 let isLogOn = true
 let logRoot: string | undefined
+// First 8 characters of the session ID, so lines from different sessions can be told apart.
+let logTag = '--------'
 let logChain: Promise<void> = Promise.resolve()
 
 // Declared at the top of the file: the engine only lets `$` be passed to a
 // function declared here (or imported), not to one inside `register`.
-async function appendLine($: any, line: string): Promise<void> {
+async function appendLine($: any, when: string, what: string): Promise<void> {
   if (logRoot === undefined) {
     const info = await $.session.info()
+    const id = /([^\\/]+)\.jsonl$/.exec(String(info.transcriptPath ?? ''))
+    if (id !== null) logTag = id[1].slice(0, 8)
     // The config folder is everything before the last "projects" folder.
     const m = /^(.*)[\\/]projects[\\/]/.exec(String(info.transcriptPath ?? ''))
     if (m === null) {
@@ -55,7 +67,7 @@ async function appendLine($: any, line: string): Promise<void> {
   if (logRoot === '') return
   const path = `${logRoot}/${MOD}.log`
   const old: string = (await $.fs.exists(path)) ? await $.fs.read(path) : ''
-  let text = old + line
+  let text = `${old}${when} [${logTag}] ${what}\n`
   if (text.length > LOG_MAX) {
     text = text.slice(text.length - LOG_MAX)
     const cut = text.indexOf('\n')
@@ -69,14 +81,18 @@ async function note($: any, text: string): Promise<void> {
   $.ui.log(`${MOD}: ${text}`, { to: 'debug' })
   if (!isLogOn) return
   const at: number = await $.clock.now()
-  const line = `${stamp(at)} ${text}\n`
+  const when = stamp(at)
   // Awaited: `$` may stop answering once the hook returns, so the write finishes inside it.
   logChain = logChain
-    .then(() => appendLine($, line))
+    .then(() => appendLine($, when, text))
     .catch(err => {
       $.ui.log(`${MOD}: log file write failed: ${String(err)}`, { to: 'debug' })
     })
   await logChain
+}
+
+async function isWorking($: any): Promise<boolean> {
+  return (await read($, isBusy)) || (await read($, isSuggesting)) || (await read($, isContexting))
 }
 
 async function polish($: any, draft: string, model: string): Promise<string> {
@@ -84,7 +100,7 @@ async function polish($: any, draft: string, model: string): Promise<string> {
     await note($, 'skipped, draft is empty')
     return 'Type a prompt first'
   }
-  if ((await read($, isBusy)) || (await read($, isSuggesting))) {
+  if (await isWorking($)) {
     await note($, 'skipped, a rewrite is already running')
     return 'Already improving'
   }
@@ -121,7 +137,7 @@ async function polish($: any, draft: string, model: string): Promise<string> {
 // Offers a next prompt drawn from the assistant's latest reply. It fills the
 // box like a rewrite does, and keeps what was there so Undo can bring it back.
 async function suggest($: any, model: string): Promise<string> {
-  if ((await read($, isBusy)) || (await read($, isSuggesting))) {
+  if (await isWorking($)) {
     await note($, "suggest skipped, a rewrite is already running")
     return "Already working"
   }
@@ -166,6 +182,57 @@ async function suggest($: any, model: string): Promise<string> {
   }
 }
 
+// Rewrites the draft in the box using the assistant's latest reply as context.
+async function polishWithReply($: any, draft: string, model: string): Promise<string> {
+  if (draft.trim() === "") {
+    await note($, "context rewrite skipped, draft is empty")
+    return "Type a prompt first"
+  }
+  if (await isWorking($)) {
+    await note($, "context rewrite skipped, a rewrite is already running")
+    return "Already working"
+  }
+  await update($, isContexting, () => true)
+  try {
+    const rows = await $.session.messages({ last: 20 })
+    if (!Array.isArray(rows)) {
+      await note($, "context rewrite failed, the conversation could not be read")
+      return "Could not read the last response"
+    }
+    const reply = [...rows].reverse().find((m: any) => m.role === "assistant" && String(m.text).trim() !== "")
+    if (reply === undefined) {
+      await note($, "context rewrite skipped, no response to build on")
+      return "No response to build on yet"
+    }
+    const text = String(reply.text).slice(-REPLY_MAX)
+    const maxTokens = Math.min(16000, Math.max(2048, Math.ceil(draft.length / 2) + 1024))
+    await note($, `context rewrite start, draft ${draft.length} chars, reply ${text.length} chars, model ${model}`)
+    const prompt = `Assistant's last reply:\n${text}\n\nDraft prompt:\n${draft}`
+    const r = await $.model.complete({ model, system: CONTEXT_SYSTEM, prompt, maxTokens, timeoutMs: TIMEOUT_MS, thinking: false })
+    if (!r.isAnswered || r.text.trim() === "") {
+      await note($, `context rewrite failed, ${r.isAnswered ? "empty reply" : String(r.reason)}`)
+      return "Could not improve the prompt"
+    }
+    if (r.usage.output_tokens >= maxTokens) {
+      await note($, `context rewrite failed, the reply hit the ${maxTokens}-token cap`)
+      return "The rewrite was cut off, so your draft was kept"
+    }
+    const filled = await $.prompt.fill({ text: r.text.trim(), mode: "replace" })
+    if (!filled.isFilled) {
+      await note($, "context rewrite failed, the box could not be filled")
+      return "Could not fill the prompt box"
+    }
+    await update($, original, () => draft)
+    await note($, `context rewrite done, ${r.text.length} chars, ${r.usage.output_tokens} output tokens`)
+    return "Prompt improved with context: review it, then send"
+  } catch (err) {
+    await note($, `context rewrite failed: ${String(err)}`)
+    return "Could not improve the prompt"
+  } finally {
+    await update($, isContexting, () => false)
+  }
+}
+
 export const register: Register = (on, options) => {
   const model = String(options.model ?? 'haiku')
   const suggestModel = String(options.suggestModel ?? 'haiku')
@@ -180,6 +247,7 @@ export const register: Register = (on, options) => {
     // clear the flag it would have cleared.
     await update($, isBusy, () => false)
     await update($, isSuggesting, () => false)
+    await update($, isContexting, () => false)
     await note($, `loaded: button=${options.enabled !== false} model=${model} suggestModel=${suggestModel}`)
     return next(e)
   })
@@ -219,6 +287,7 @@ export const register: Register = (on, options) => {
     const saved = await read($, original)
     const busy = await read($, isBusy)
     const suggesting = await read($, isSuggesting)
+    const contexting = await read($, isContexting)
     const { Box, Button, Text } = $.ui.resolve(e)
 
     return (
@@ -233,6 +302,18 @@ export const register: Register = (on, options) => {
             $.ui.toast(await polish($, text, model))
           }}
         />
+        {hasSuggest ? (
+          <Button
+            key="context"
+            label={contexting ? "Improving…" : "Improve with context"}
+            hotkey="c"
+            onPress={async () => {
+              const { text } = await $.prompt.read()
+              await note($, `context button pressed, ${text.length} chars in the box`)
+              $.ui.toast(await polishWithReply($, text, model))
+            }}
+          />
+        ) : null}
         {hasSuggest ? (
           <Button
             key="suggest"
