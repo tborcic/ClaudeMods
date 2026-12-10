@@ -1,13 +1,13 @@
 {
   "name": "change-review",
-  "version": "0.2.0",
-  "description": "Reviews each file Claude edits or creates, and shows the result in one line above the prompt. /changes opens the findings.",
+  "version": "0.4.0",
+  "description": "When Claude finishes a turn, reviews each file it edited or created and sends the findings back to Claude. One line above the prompt shows the result; /changes opens the findings.",
   "types": "./types/index.d.ts",
   "userConfig": {
     "enabled": {
       "type": "boolean",
       "title": "Review code changes",
-      "description": "After Claude edits or creates a file, have a model review the change for bugs and risks.",
+      "description": "When Claude finishes a turn, have a model review each file it edited or created for bugs and risks.",
       "default": true
     },
     "reviewEdits": {
@@ -20,6 +20,18 @@
       "type": "boolean",
       "title": "Review newly added code",
       "description": "Review files Claude creates.",
+      "default": true
+    },
+    "reviewShell": {
+      "type": "boolean",
+      "title": "Review changes made by shell commands",
+      "description": "List the project's source files before and after each Bash or PowerShell command and review the ones it changed. A command that changes more than 12 files is skipped as a bulk job.",
+      "default": true
+    },
+    "feedback": {
+      "type": "boolean",
+      "title": "Send findings back to Claude",
+      "description": "When a review finds issues, send them to Claude as a prompt so it can fix them. Up to 2 times for each prompt of yours.",
       "default": true
     },
     "band": {

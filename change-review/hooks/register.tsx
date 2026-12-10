@@ -6,28 +6,59 @@ import type { Kind, Review, Verdict } from '../types'
 const MOD = 'change-review'
 const PANE = 'change-review'
 const MAX = 60 // reviews kept
-const CAP = 8000 // characters of code sent for review, per piece
+const CAP = 8000 // characters of the final file sent for review
+const HUNK_CAP = 1500 // characters kept of each edit's old and new text
+const MAX_HUNKS = 10 // edits per file sent for review
+const MAX_FILES = 6 // files reviewed per turn
+const MAX_ROUNDS = 2 // times findings are sent back to Claude for one prompt of yours
 const MAX_FINDINGS = 4
-const TIMEOUT_MS = 30000
-const MAX_TOKENS = 700
+const TIMEOUT_MS = 45000
+const MAX_TOKENS = 1500 // first try; it was 700, which cut answers off for larger files
+const RETRY_TOKENS = 3000 // one retry when the first answer is cut off
+const RETRY_TIMEOUT_MS = 90000
 const LOG_MAX = 200000 // characters kept in the log file
+
+// Shell commands (Bash, PowerShell): the project's files are listed before and
+// after, and what changed is queued for the review. Limits keep it cheap and quiet.
+const SHELL_TOOLS = ['Bash', 'PowerShell']
+const SCAN_MAX_FILES = 6000 // a project with more source files is not scanned
+const SCAN_MAX_MS = 1500 // time one listing may take; over it, shell changes are not tracked
+const SCAN_MAX_DEPTH = 10
+const FILE_MAX_BYTES = 300000 // bigger files are data or generated, not reviewed
+const BULK = 12 // a command that changes more files than this is a bulk job (formatter, checkout, install), not reviewed
+const QUEUE_MAX = 40
+const DIFF_CAP = 6000 // characters of a git diff sent for review
+// Source files only: no data, docs, lock files or minified output.
+const CODE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|py|ps1|psm1|cs|java|kt|go|rs|rb|php|sh|bash|bat|cmd|sql|c|cc|cpp|h|hpp|swift|vue|svelte|html|css|scss|xml|ya?ml|toml)$/i
+const NOISE_NAME = /(\.min\.(js|css)|\.map|\.lock|\.d\.ts)$/i
+// Build output, caches and dependencies; folders that start with a dot are skipped too.
+const SKIP_DIRS = new Set(['node_modules', 'out', 'dist', 'build', 'bin', 'obj', 'target', 'vendor', '__pycache__', 'venv', 'env', 'coverage', 'packages', 'bower_components'])
+// First words of commands that only read; a command made of these alone is not scanned.
+const READ_ONLY = new Set(['ls', 'dir', 'cat', 'head', 'tail', 'grep', 'rg', 'pwd', 'date', 'wc', 'type', 'cd', 'which', 'where', 'file', 'stat', 'diff', 'cmp', 'sort', 'uniq', 'tree', 'get-childitem', 'get-content', 'get-item', 'get-location', 'select-string', 'set-location', 'test-path', 'measure-object', 'resolve-path', 'get-command', 'get-date', 'echo', 'write-output', 'write-host'])
+const GIT_READ_ONLY = new Set(['status', 'diff', 'log', 'show', 'branch', 'rev-parse', 'ls-files', 'remote', 'blame', 'grep', 'describe', 'config'])
 
 // Change a tag when the fields of what it stores change: it declines what an
 // earlier version stored, which outlives a reload.
-const reviews = atom({ plugin: 'change-review', key: 'reviews' } as const, [], { shape: 'reviews-1' })
+const reviews = atom({ plugin: 'change-review', key: 'reviews' } as const, [], { shape: 'reviews-2' })
 // The model picked in the band's dropdown; null means the setting decides.
 const chosenModel = atom({ plugin: 'change-review', key: 'chosenModel' } as const, null)
 const MODELS = ['haiku', 'sonnet', 'opus']
 const isReviewing = atom({ plugin: 'change-review', key: 'isReviewing' } as const, false)
+// Files changed this turn that wait for the review at the end of it.
+const queued = atom({ plugin: 'change-review', key: 'queued' } as const, 0)
 
 const SYSTEM = [
   'You are a strict reviewer of code that an AI assistant just wrote or changed.',
   'Look for real problems only: bugs, unhandled errors, missed edge cases, security holes, broken behaviour of what the change replaced, and leftovers such as debug output.',
-  'For a modified file, judge the changed part and whether it breaks what it replaced. For a new file, judge the whole file.',
+  'For a modified file, judge the changes and whether they break what they replaced. For a new file, judge the whole file.',
   'Do not comment on style, naming or formatting. Do not invent problems; if the code is fine, say so.',
   `Report at most ${MAX_FINDINGS} findings, each one line under 120 characters that names the function or the line it concerns.`,
-  'Answer with JSON only, no prose: {"verdict":"ok"|"issues","findings":["..."]}. Use an empty findings list when the verdict is ok.',
+  'Your whole answer is one JSON object, and its first character is "{": no analysis, no explanation, no markdown fence, nothing before or after it.',
+  'Shape: {"verdict":"ok"|"issues","findings":["..."]}. Use an empty findings list when the verdict is ok.',
 ].join(' ')
+
+// Appended to the prompt on the retry after a cut-off answer.
+const TERSE = '\n\nYour last answer was cut off. Answer again with the JSON object only, at most 3 findings, each under 100 characters.'
 
 const two = (n: number) => String(n).padStart(2, '0')
 
@@ -104,11 +135,27 @@ async function pickModel($: any, fallback: string): Promise<string> {
 const baseName = (path: string) => String(path).split(/[\\/]/).pop() || String(path)
 
 // Long code is cut in the middle, keeping the start and the end.
-function clip(text: string): string {
-  if (text.length <= CAP) return text
-  const half = Math.floor(CAP / 2)
-  return `${text.slice(0, half)}\n... [${text.length - CAP} characters left out] ...\n${text.slice(text.length - half)}`
+function clip(text: string, cap: number): string {
+  if (text.length <= cap) return text
+  const half = Math.floor(cap / 2)
+  return `${text.slice(0, half)}\n... [${text.length - cap} characters left out] ...\n${text.slice(text.length - half)}`
 }
+
+// One change Claude made to a file during the turn.
+type Hunk = { tool: string; before: string | null; after: string }
+// All the changes to one file this turn, waiting for the review.
+type Change = { path: string; file: string; kind: Kind; hunks: Hunk[]; root?: string }
+
+// One spelling for a path, so a file seen by Edit and by a shell scan is one file.
+const norm = (p: string) => String(p).split('\\').join('/').toLowerCase()
+
+// Changes made this turn; the review takes them at the turn's end. Lost on a
+// reload, which drops work in flight anyway.
+let queue: Change[] = []
+// How many times findings went back to Claude for the current prompt of yours.
+let rounds = 0
+// Set when the project is too big to list; shell changes are then not tracked.
+let shellOff: string | undefined
 
 type Found = { verdict: Verdict; findings: string[] }
 
@@ -131,57 +178,200 @@ function parseAnswer(text: string): Found | undefined {
   }
 }
 
-async function record($: any, entry: Omit<Review, 'at'>): Promise<void> {
+const failed = (why: string): Found => ({ verdict: 'failed', findings: [why] })
+
+// An answer that was cut off: keeps the findings that arrived whole, if any.
+function salvage(text: string): Found | undefined {
+  const at = text.indexOf('"findings"')
+  const open = at < 0 ? -1 : text.indexOf('[', at)
+  if (open < 0) return undefined
+  const out: string[] = []
+  const re = /"((?:[^"\\]|\\.)*)"\s*([,\]:])/g
+  re.lastIndex = open
+  let m = re.exec(text)
+  while (m !== null && out.length < MAX_FINDINGS) {
+    if (m[2] !== ':') {
+      try {
+        const s = JSON.parse(`"${m[1]}"`)
+        if (typeof s === 'string' && s.trim() !== '') out.push(s.replace(/\s+/g, ' ').trim().slice(0, 160))
+      } catch {
+        // a string that does not parse is left out
+      }
+    }
+    m = re.exec(text)
+  }
+  return out.length > 0 ? { verdict: 'issues', findings: out } : undefined
+}
+
+// What git says changed in a file since the last commit; empty when it cannot say.
+async function gitDiff($: any, change: Change): Promise<string> {
+  if (change.root === undefined) return ''
   try {
-    const at: number = await $.clock.now()
-    await update($, reviews, (list: Review[] = []) => [...list, { ...entry, at }].slice(-MAX))
+    const r = await $.process.run(['git', 'diff', 'HEAD', '--no-color', '-U3', '--', change.path], { cwd: change.root, timeoutMs: 5000 })
+    return r.exitCode === 0 ? String(r.stdout).trim() : ''
   } catch (err) {
-    await note($, `could not record the review: ${String(err)}`)
+    $.ui.log(`${MOD}: git diff failed: ${String(err)}`, { to: 'debug' })
+    return ''
   }
 }
 
-// Reviews one change with a model and stores the result. Never throws: a
-// review that cannot be done is stored as `failed`, and the edit goes on.
-async function reviewChange(
-  $: any,
-  input: { tool: string; kind: Kind; file: string; before: string | null; after: string },
-  model: string,
-): Promise<void> {
-  await update($, isReviewing, () => true)
-  try {
-    const lang = /\.([A-Za-z0-9]+)$/.exec(input.file)?.[1] ?? 'unknown'
-    const parts = [`File type: ${lang}`, `Change: ${input.kind === 'added' ? 'new file' : 'edit to an existing file'}`]
-    if (input.kind === 'added') {
-      parts.push(`New file:\n${clip(input.after)}`)
-    } else if (input.tool === 'Edit') {
-      parts.push(`Replaced text:\n${clip(input.before ?? '')}`, `New text:\n${clip(input.after)}`)
-    } else {
-      parts.push(`Previous version:\n${clip(input.before ?? '')}`, `New version:\n${clip(input.after)}`)
+// True when a command only reads (ls, cat, git status...) and cannot change a file.
+function isReadOnly(command: string): boolean {
+  // Redirects to nowhere and fd merges (2>&1, 2>/dev/null, >$null) do not write a file.
+  const text = command.replace(/\d*>&\d+/g, ' ').replace(/\d*>>?\s*(\/dev\/null|\$null|nul)\b/gi, ' ')
+  if (/>/.test(text)) return false
+  const segments = text.split(/&&|\|\||;|\||\r?\n/).map(s => s.trim()).filter(s => s !== '')
+  if (segments.length === 0) return true
+  return segments.every(seg => {
+    const words = seg.split(/\s+/)
+    const first = words[0].toLowerCase()
+    if (first === 'git') return GIT_READ_ONLY.has((words[1] ?? '').toLowerCase())
+    return READ_ONLY.has(first)
+  })
+}
+
+// Source files under a folder with their size and time, for the before/after
+// comparison. `complete` is false when a limit stopped the walk.
+type Snap = { files: Map<string, { sig: string; path: string }>; complete: boolean }
+
+async function scan($: any, root: string): Promise<Snap> {
+  const files = new Map<string, { sig: string; path: string }>()
+  const started: number = await $.clock.now()
+  let complete = true
+  const stack: Array<[string, number]> = [[root, 0]]
+  while (stack.length > 0) {
+    const [dir, depth] = stack.pop() as [string, number]
+    const now: number = await $.clock.now()
+    if (files.size >= SCAN_MAX_FILES || now - started > SCAN_MAX_MS) {
+      complete = false
+      break
     }
+    let entries: Array<{ name: string; kind: string; size: number; mtimeMs: number }>
+    try {
+      entries = await $.fs.list(dir)
+    } catch {
+      continue // a folder that cannot be listed is left out
+    }
+    for (const en of entries) {
+      if (en.kind === 'dir') {
+        if (depth < SCAN_MAX_DEPTH && !en.name.startsWith('.') && !SKIP_DIRS.has(en.name.toLowerCase())) stack.push([`${dir}/${en.name}`, depth + 1])
+      } else if (en.kind === 'file' && CODE_EXT.test(en.name) && !NOISE_NAME.test(en.name) && en.size <= FILE_MAX_BYTES) {
+        files.set(norm(`${dir}/${en.name}`), { sig: `${en.size}:${en.mtimeMs}`, path: `${dir}/${en.name}` })
+      }
+    }
+  }
+  return { files, complete }
+}
+
+// Reviews every change of one file with a model. Never throws: a review that
+// cannot be done comes back as `failed`.
+async function reviewOne($: any, change: Change, model: string): Promise<Found> {
+  try {
+    const lang = /\.([A-Za-z0-9]+)$/.exec(change.file)?.[1] ?? 'unknown'
+    const parts = [
+      `File type: ${lang}`,
+      change.kind === 'added' ? 'Change: new file' : `Change: ${change.hunks.length} edit(s) to an existing file`,
+    ]
+    if (change.kind === 'modified') {
+      change.hunks.slice(-MAX_HUNKS).forEach((h, i) => {
+        if (h.tool === 'Edit') {
+          parts.push(`Edit ${i + 1}, replaced text:\n${clip(h.before ?? '', HUNK_CAP)}\n\nnew text:\n${clip(h.after, HUNK_CAP)}`)
+        } else if (h.tool === 'Write') {
+          parts.push(`Write ${i + 1}, previous version:\n${clip(h.before ?? '', HUNK_CAP)}`)
+        }
+      })
+      // A shell command left no edit record: ask git what changed, when the file is in a repository.
+      if (change.hunks.some(h => SHELL_TOOLS.includes(h.tool))) {
+        const diff = await gitDiff($, change)
+        parts.push(diff === '' ? 'A shell command changed this file; the exact change is not known, so judge the file as it stands.' : `A shell command changed this file. Diff against the last commit:\n${clip(diff, DIFF_CAP)}`)
+      }
+    }
+    // The file as it stands after all the changes.
+    let final = ''
+    try {
+      final = await $.fs.read(change.path)
+    } catch (err) {
+      await note($, `could not read the changed file: ${String(err)}`)
+      final = change.hunks[change.hunks.length - 1]?.after ?? ''
+    }
+    parts.push(`${change.kind === 'added' ? 'New file' : 'File after all the changes'}:\n${clip(final, CAP)}`)
     const prompt = parts.join('\n\n')
-    await note($, `review start, ${input.tool} ${input.kind}, ${prompt.length} chars, model ${model}`)
-    const r = await $.model.complete({ model, system: SYSTEM, prompt, maxTokens: MAX_TOKENS, timeoutMs: TIMEOUT_MS, thinking: false })
+    await note($, `review start, ${change.kind}, ${change.hunks.length} change(s), ${prompt.length} chars, model ${model}`)
+    let r = await $.model.complete({ model, system: SYSTEM, prompt, maxTokens: MAX_TOKENS, timeoutMs: TIMEOUT_MS, thinking: false })
     if (!r.isAnswered) {
       await note($, `review failed, ${String(r.reason)}`)
-      await record($, { kind: input.kind, tool: input.tool, file: input.file, verdict: 'failed', findings: ['The review could not run.'], model })
-      return
+      return failed('The review could not run.')
     }
+    // A cut-off answer is retried once with a bigger cap and a request to be brief.
     if (r.usage.output_tokens >= MAX_TOKENS) {
-      await note($, `review failed, the answer hit the ${MAX_TOKENS}-token cap`)
-      await record($, { kind: input.kind, tool: input.tool, file: input.file, verdict: 'failed', findings: ['The review was cut off.'], model })
-      return
+      await note($, `answer hit the ${MAX_TOKENS}-token cap, retrying once with ${RETRY_TOKENS} and a request to be brief`)
+      r = await $.model.complete({ model, system: SYSTEM, prompt: prompt + TERSE, maxTokens: RETRY_TOKENS, timeoutMs: RETRY_TIMEOUT_MS, thinking: false })
+      if (!r.isAnswered) {
+        await note($, `retry failed, ${String(r.reason)}`)
+        return failed('The review could not run.')
+      }
+      if (r.usage.output_tokens >= RETRY_TOKENS) {
+        // Still cut off: keep the findings that arrived whole, if any.
+        const kept = salvage(r.text)
+        if (kept === undefined) {
+          await note($, `review failed, the retry hit the ${RETRY_TOKENS}-token cap with no whole finding`)
+          return failed('The review was cut off.')
+        }
+        await note($, `retry hit the cap, kept ${kept.findings.length} whole finding(s) from the partial answer`)
+        return kept
+      }
     }
-    const found = parseAnswer(r.text)
+    const found = parseAnswer(r.text) ?? salvage(r.text)
     if (found === undefined) {
       await note($, `review failed, the answer was not JSON (${r.text.length} chars)`)
-      await record($, { kind: input.kind, tool: input.tool, file: input.file, verdict: 'failed', findings: ['The review answer could not be read.'], model })
-      return
+      return failed('The review answer could not be read.')
     }
-    await record($, { kind: input.kind, tool: input.tool, file: input.file, verdict: found.verdict, findings: found.findings, model })
-    await note($, `reviewed ${input.kind} via ${input.tool}: ${found.verdict}, ${found.findings.length} findings, ${r.usage.output_tokens} output tokens`)
+    await note($, `reviewed ${change.kind}: ${found.verdict}, ${found.findings.length} findings, ${r.usage.output_tokens} output tokens`)
+    return found
   } catch (err) {
     await note($, `review failed: ${String(err)}`)
-    await record($, { kind: input.kind, tool: input.tool, file: input.file, verdict: 'failed', findings: ['The review could not run.'], model })
+    return failed('The review could not run.')
+  }
+}
+
+// Reviews what changed this turn, stores the results, and returns the text to
+// send back to Claude (empty when there is nothing to send).
+async function reviewTurn($: any, batch: Change[], model: string, canSend: boolean): Promise<string> {
+  await update($, isReviewing, () => true)
+  try {
+    const files = batch.slice(0, MAX_FILES)
+    if (batch.length > files.length) await note($, `reviewing ${files.length} of ${batch.length} files, the rest are over the per-turn limit`)
+    const found = await Promise.all(files.map(c => reviewOne($, c, model)))
+    const withIssues = files.filter((_, i) => found[i].verdict === 'issues')
+    const willSend = canSend && withIssues.length > 0
+    for (let i = 0; i < files.length; i++) {
+      const at: number = await $.clock.now()
+      const entry: Review = {
+        at,
+        kind: files[i].kind,
+        tool: files[i].hunks[files[i].hunks.length - 1]?.tool ?? 'Edit',
+        file: files[i].file,
+        verdict: found[i].verdict,
+        findings: found[i].findings,
+        model,
+        fedBack: willSend && found[i].verdict === 'issues',
+      }
+      await update($, reviews, (list: Review[] = []) => [...list, entry].slice(-MAX))
+    }
+    if (!willSend) return ''
+    const lines = files
+      .map((c, i) => ({ c, f: found[i] }))
+      .filter(x => x.f.verdict === 'issues')
+      .map(x => `${x.c.file} (${x.c.kind === 'added' ? 'new file' : 'edited'}):\n${x.f.findings.map(f => `- ${f}`).join('\n')}`)
+    return [
+      'An automatic review of the code you just changed found possible problems.',
+      'Check each one against the code. Fix those that are real, and say briefly why you left any that are not. Make no other changes.',
+      '',
+      ...lines,
+    ].join('\n')
+  } catch (err) {
+    await note($, `could not store the reviews: ${String(err)}`)
+    return ''
   } finally {
     await update($, isReviewing, () => false)
   }
@@ -191,6 +381,8 @@ export const register: Register = (on, options) => {
   const isOn = options.enabled !== false
   const hasEdits = options.reviewEdits !== false
   const hasNew = options.reviewNew !== false
+  const hasFeedback = options.feedback !== false
+  const hasShell = options.reviewShell !== false
   const hasBand = options.band !== false
   const hasPane = options.pane !== false
   const model = String(options.reviewModel ?? 'opus')
@@ -201,10 +393,21 @@ export const register: Register = (on, options) => {
       name: 'changes',
       description: 'Open the reviews of the code Claude changed in a pane',
     })
-    // A reload keeps `$.state`, but a review in flight does not survive it:
-    // clear the flag it would have cleared.
+    // A reload keeps `$.state`, but work in flight does not survive it: clear
+    // the flags and the queue it would have cleared.
+    queue = []
+    shellOff = undefined
     await update($, isReviewing, () => false)
-    await note($, `loaded: review=${isOn} edits=${hasEdits} new=${hasNew} band=${hasBand} pane=${hasPane} model=${model}`)
+    await update($, queued, () => 0)
+    await note($, `loaded: review=${isOn} edits=${hasEdits} new=${hasNew} shell=${hasShell} feedback=${hasFeedback} band=${hasBand} pane=${hasPane} model=${model}`)
+    return next(e)
+  })
+
+  // A prompt of yours starts a fresh count of rounds; one this mod sent does not.
+  on('prompt.submit', async ($, e, next) => {
+    const origin: any = e.origin
+    const isMine = origin?.kind === 'plugin' && origin?.name === MOD
+    if (!isMine) rounds = 0
     return next(e)
   })
 
@@ -223,6 +426,7 @@ export const register: Register = (on, options) => {
   })
 
   // Edit changes existing code; Write adds a new file, or replaces an old one.
+  // Nothing is reviewed here: the change is queued for the end of the turn.
   on('tool.call', { tool: ['Edit', 'Write'] }, async ($, e, next) => {
     if (!isOn) {
       await note($, 'skipped, option off')
@@ -260,8 +464,121 @@ export const register: Register = (on, options) => {
       await note($, 'skipped, the change has no text')
       return ran
     }
-    await reviewChange($, { tool: String(e.tool), kind, file: baseName(path), before: old, after }, await pickModel($, model))
+    const hunk: Hunk = { tool: String(e.tool), before: old === null ? null : clip(old, HUNK_CAP), after: clip(after, HUNK_CAP) }
+    const same = queue.find(c => norm(c.path) === norm(path))
+    if (same === undefined) queue.push({ path, file: baseName(path), kind, hunks: [hunk] })
+    else same.hunks = [...same.hunks.filter(h => !SHELL_TOOLS.includes(h.tool)), hunk]
+    await update($, queued, () => queue.length)
+    await note($, `queued ${kind} via ${e.tool}, ${queue.length} file(s) waiting for the end of the turn`)
     return ran
+  })
+
+  // A shell command can rewrite files without Edit or Write (python scripts,
+  // sed -i, Set-Content). The project's source files are listed before and after,
+  // and the ones that changed are queued like any other change. Noise limits:
+  // read-only commands are not scanned; a command that changes more than BULK
+  // files (formatter, checkout, install, build) is logged and not reviewed; build
+  // folders, dependencies, hidden folders, data and generated files are never
+  // listed; a project too big to list in time is left alone for the session.
+  on('tool.call', { tool: SHELL_TOOLS }, async ($, e, next) => {
+    if (!isOn || !hasShell || (!hasEdits && !hasNew)) return next(e)
+    if (shellOff !== undefined) return next(e)
+    const command = String(e.command ?? '')
+    if (e.run_in_background === true) {
+      $.ui.log(`${MOD}: shell command skipped, it runs in the background`, { to: 'debug' })
+      return next(e)
+    }
+    if (isReadOnly(command)) {
+      $.ui.log(`${MOD}: shell command skipped, it only reads`, { to: 'debug' })
+      return next(e)
+    }
+    let root = ''
+    let before: Snap
+    try {
+      root = String(await $.session.root())
+      before = await scan($, root)
+    } catch (err) {
+      await note($, `shell scan failed before the command: ${String(err)}`)
+      return next(e)
+    }
+    if (!before.complete) {
+      shellOff = `the project has more than ${SCAN_MAX_FILES} source files or the listing took over ${SCAN_MAX_MS} ms`
+      await note($, `shell changes are not tracked for this session, ${shellOff}`)
+      return next(e)
+    }
+
+    const ran = await next(e)
+    if (ran.deny !== undefined) return ran // denied: nothing ran
+
+    try {
+      const after = await scan($, root)
+      if (!after.complete) {
+        await note($, 'shell scan after the command was incomplete, nothing queued')
+        return ran
+      }
+      const changed: Array<{ path: string; kind: Kind }> = []
+      for (const [key, now] of after.files) {
+        const was = before.files.get(key)
+        if (was === undefined) changed.push({ path: now.path, kind: 'added' })
+        else if (was.sig !== now.sig) changed.push({ path: now.path, kind: 'modified' })
+      }
+      if (changed.length === 0) {
+        $.ui.log(`${MOD}: shell command changed no source file`, { to: 'debug' })
+        return ran
+      }
+      if (changed.length > BULK) {
+        await note($, `bulk change, a ${e.tool} command changed ${changed.length} files (limit ${BULK}), not reviewed`)
+        $.ui.toast(`Review skipped: a command changed ${changed.length} files`)
+        return ran
+      }
+      let added = 0
+      for (const c of changed) {
+        if ((c.kind === 'modified' && !hasEdits) || (c.kind === 'added' && !hasNew)) continue
+        if (queue.some(q => norm(q.path) === norm(c.path))) continue // Edit or Write already covers it
+        if (queue.length >= QUEUE_MAX) {
+          await note($, `queue full (${QUEUE_MAX}), more changed files are not reviewed`)
+          break
+        }
+        queue.push({ path: c.path, file: baseName(c.path), kind: c.kind, root, hunks: [{ tool: String(e.tool), before: null, after: '' }] })
+        added += 1
+      }
+      await update($, queued, () => queue.length)
+      await note($, `queued ${added} of ${changed.length} file(s) changed by a ${e.tool} command, ${queue.length} waiting for the end of the turn`)
+    } catch (err) {
+      await note($, `shell scan failed after the command: ${String(err)}`)
+    }
+    return ran
+  })
+
+  // The review runs once the turn is over, over everything changed in it. The
+  // findings then go back to Claude as a prompt, up to MAX_ROUNDS times.
+  on('turn.complete', async ($, e, next) => {
+    const done = await next(e)
+    if (e.agentId !== undefined) return done // a subagent's turn: leave the queue for the main one
+    if (queue.length === 0) return done
+    const batch = queue
+    queue = []
+    await update($, queued, () => 0)
+    if (!isOn) {
+      await note($, `dropped ${batch.length} queued file(s), option off`)
+      return done
+    }
+    if (e.reason !== 'answer') {
+      await note($, `dropped ${batch.length} queued file(s), the turn ended as ${e.reason}`)
+      return done
+    }
+    const canSend = hasFeedback && rounds < MAX_ROUNDS
+    if (hasFeedback && !canSend) await note($, `findings will not be sent back, ${MAX_ROUNDS} rounds already used for this prompt`)
+    const text = await reviewTurn($, batch, await pickModel($, model), canSend)
+    if (text !== '') {
+      rounds += 1
+      await note($, `sending the findings back to Claude, round ${rounds} of ${MAX_ROUNDS}, ${text.length} chars`)
+      // Not awaited: the prompt waits for the session to go idle, which is after this hook returns.
+      $.prompt.submit({ text }).catch((err: unknown) => {
+        $.ui.log(`${MOD}: could not send the findings back: ${String(err)}`, { to: 'debug' })
+      })
+    }
+    return done
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -271,6 +588,7 @@ export const register: Register = (on, options) => {
     }
     const list = await read($, reviews)
     const busy = await read($, isReviewing)
+    const waiting = await read($, queued)
     const current = await pickModel($, model)
     const { Box, Text, Button, Select } = $.ui.resolve(e)
     const nOk = list.filter(r => r.verdict === 'ok').length
@@ -281,21 +599,22 @@ export const register: Register = (on, options) => {
     return (
       <Box gap={2}>
         <Box>
-          <Text dimColor>Code review </Text>
-          <Text color={isOn ? 'success' : 'warning'}>{isOn ? 'on' : 'off'}</Text>
+          <Text dimColor wrap="truncate">Review </Text>
+          <Text color={isOn ? 'success' : 'warning'} wrap="truncate">{isOn ? 'on' : 'off'}</Text>
         </Box>
-        {busy ? <Text color="warning">reviewing…</Text> : null}
+        {busy ? <Text color="warning" wrap="truncate">reviewing…</Text> : null}
+        {waiting > 0 && !busy ? <Text color="warning" wrap="truncate">{`${waiting} queued`}</Text> : null}
         {list.length === 0 ? (
-          <Text dimColor>no changes reviewed yet</Text>
+          <Text dimColor wrap="truncate">none yet</Text>
         ) : (
-          <Box gap={2}>
-            <Text>{`${list.length} reviewed`}</Text>
-            <Text color="success">{`✓ ${nOk}`}</Text>
-            {nIssues > 0 ? <Text color="warning">{`⚠ ${nIssues}`}</Text> : <Text dimColor>{`⚠ ${nIssues}`}</Text>}
-            {nFailed > 0 ? <Text color="error">{`✗ ${nFailed} failed`}</Text> : null}
+          <Box gap={1}>
+            <Text wrap="truncate">{`${list.length}`}</Text>
+            <Text color="success" wrap="truncate">{`✓${nOk}`}</Text>
+            {nIssues > 0 ? <Text color="warning" wrap="truncate">{`⚠${nIssues}`}</Text> : <Text dimColor wrap="truncate">{`⚠${nIssues}`}</Text>}
+            {nFailed > 0 ? <Text color="error" wrap="truncate">{`✗${nFailed}`}</Text> : null}
             {last === undefined ? null : (
               <Text dimColor wrap="truncate">
-                {`last: ${last.kind} ${last.file} ${last.verdict === 'ok' ? '✓' : last.verdict === 'issues' ? `⚠ ${last.findings[0] ?? ''}` : '✗'}`}
+                {last.verdict === 'ok' ? 'last clean' : last.verdict === 'issues' ? (last.fedBack ? 'last sent to Claude' : 'last has issues') : 'last failed'}
               </Text>
             )}
           </Box>
@@ -330,6 +649,7 @@ export const register: Register = (on, options) => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const list = await read($, reviews)
     const busy = await read($, isReviewing)
+    const waiting = await read($, queued)
     const total = list.length
     const nOk = list.filter(r => r.verdict === 'ok').length
     const nIssues = list.filter(r => r.verdict === 'issues').length
@@ -356,12 +676,14 @@ export const register: Register = (on, options) => {
             <Text bold size="heading">Code review</Text>
             <Text color={isOn ? 'success' : 'warning'}>{isOn ? '● On' : '○ Off'}</Text>
             {busy ? <Text color="warning">reviewing…</Text> : null}
+            {waiting > 0 && !busy ? <Text color="warning">{`${waiting} file(s) queued`}</Text> : null}
           </Box>
           <Text dimColor>
-            After Claude edits or creates a file, a model reviews the change for bugs and risks. Reviews are for this session.
+            When Claude finishes a turn, a model reviews every file it edited or created in it (with Edit, Write, or a Bash or PowerShell command), once per file.
+            {hasFeedback ? ` Findings go back to Claude as a prompt, up to ${MAX_ROUNDS} times for each prompt of yours.` : ' Findings are shown here only.'}
           </Text>
           <Text dimColor>
-            Edits {hasEdits ? 'on' : 'off'} · New files {hasNew ? 'on' : 'off'} · Model {current}
+            Edits {hasEdits ? 'on' : 'off'} · New files {hasNew ? 'on' : 'off'} · Shell commands {hasShell ? 'on' : 'off'} · Send back {hasFeedback ? 'on' : 'off'} · Model {current}
           </Text>
         </Box>
 
@@ -369,14 +691,14 @@ export const register: Register = (on, options) => {
           <Box flexDirection="column" borderStyle="round" paddingX={1}>
             <Text bold>No changes reviewed yet</Text>
             <Text dimColor>
-              When Claude edits an existing file or creates a new one, the review appears here with what it found.
+              When Claude edits an existing file or creates a new one, the review appears here once its turn ends.
             </Text>
           </Box>
         ) : (
           <Box flexDirection="column" gap={1}>
             <Box gap={1}>
               {stat(total, 'reviewed')}
-              {stat(nModified, 'edits')}
+              {stat(nModified, 'edited files')}
               {stat(nAdded, 'new files')}
               {stat(nIssues, 'with issues')}
             </Box>
@@ -394,7 +716,7 @@ export const register: Register = (on, options) => {
                     <Box width={2}><Text color={color(r.verdict)}>{mark(r.verdict)}</Text></Box>
                     <Box width={9}><Text bold>{r.kind}</Text></Box>
                     <Box flexGrow={1}><Text wrap="truncate">{r.file}</Text></Box>
-                    <Text dimColor>{`${r.tool} · ${r.model}`}</Text>
+                    <Text dimColor>{`${r.fedBack ? 'sent to Claude · ' : ''}${r.model}`}</Text>
                   </Box>
                   {r.findings.map(f => (
                     <Box gap={1}>
