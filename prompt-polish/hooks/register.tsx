@@ -4,6 +4,9 @@ import type { Register } from 'claude-code'
 const MOD = 'prompt-polish'
 const original = atom({ plugin: 'prompt-polish', key: 'original' } as const, null)
 const isBusy = atom({ plugin: 'prompt-polish', key: 'isBusy' } as const, false)
+// The model picked in the band's dropdown; null means the setting decides.
+const chosenModel = atom({ plugin: 'prompt-polish', key: 'chosenModel' } as const, null)
+const MODELS = ['haiku', 'sonnet', 'opus']
 const isContexting = atom({ plugin: 'prompt-polish', key: 'isContexting' } as const, false)
 const isSuggesting = atom({ plugin: 'prompt-polish', key: 'isSuggesting' } as const, false)
 
@@ -89,6 +92,12 @@ async function note($: any, text: string): Promise<void> {
       $.ui.log(`${MOD}: log file write failed: ${String(err)}`, { to: 'debug' })
     })
   await logChain
+}
+
+// The dropdown's pick wins over the setting, for Improve prompt, Improve with context and /polish.
+async function pickModel($: any, fallback: string): Promise<string> {
+  const chosen = await read($, chosenModel)
+  return chosen !== null && MODELS.includes(chosen) ? chosen : fallback
 }
 
 async function isWorking($: any): Promise<boolean> {
@@ -275,7 +284,7 @@ export const register: Register = (on, options) => {
     const boxed = (await $.prompt.read()).text.trim()
     const draft = typed !== '' ? typed : boxed.startsWith('/polish') ? '' : boxed
     await note($, `/polish run, ${draft.length} chars from ${typed !== '' ? 'the command' : 'the box'}`)
-    return { text: await polish($, draft, model) }
+    return { text: await polish($, draft, await pickModel($, model)) }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -288,7 +297,8 @@ export const register: Register = (on, options) => {
     const busy = await read($, isBusy)
     const suggesting = await read($, isSuggesting)
     const contexting = await read($, isContexting)
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const current = await pickModel($, model)
+    const { Box, Button, Select, Text } = $.ui.resolve(e)
 
     return (
       <Box gap={2}>
@@ -299,7 +309,7 @@ export const register: Register = (on, options) => {
           onPress={async () => {
             const { text } = await $.prompt.read()
             await note($, `button pressed, ${text.length} chars in the box`)
-            $.ui.toast(await polish($, text, model))
+            $.ui.toast(await polish($, text, await pickModel($, model)))
           }}
         />
         {hasSuggest ? (
@@ -310,7 +320,7 @@ export const register: Register = (on, options) => {
             onPress={async () => {
               const { text } = await $.prompt.read()
               await note($, `context button pressed, ${text.length} chars in the box`)
-              $.ui.toast(await polishWithReply($, text, model))
+              $.ui.toast(await polishWithReply($, text, await pickModel($, model)))
             }}
           />
         ) : null}
@@ -349,6 +359,17 @@ export const register: Register = (on, options) => {
         ) : (
           <Text dimColor> </Text>
         )}
+        <Select
+          key="model"
+          label="Model"
+          options={MODELS.map(m => ({ value: m, label: m }))}
+          value={current}
+          onSelect={async (value: string) => {
+            if (!MODELS.includes(value)) return
+            await update($, chosenModel, () => value)
+            await note($, `model for Improve prompt set to ${value} from the band`)
+          }}
+        />
       </Box>
     )
   })

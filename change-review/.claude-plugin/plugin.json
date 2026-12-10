@@ -1,0 +1,51 @@
+{
+  "name": "change-review",
+  "version": "0.2.0",
+  "description": "Reviews each file Claude edits or creates, and shows the result in one line above the prompt. /changes opens the findings.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "enabled": {
+      "type": "boolean",
+      "title": "Review code changes",
+      "description": "After Claude edits or creates a file, have a model review the change for bugs and risks.",
+      "default": true
+    },
+    "reviewEdits": {
+      "type": "boolean",
+      "title": "Review changes to existing code",
+      "description": "Review edits to files that already exist, including a write that replaces one.",
+      "default": true
+    },
+    "reviewNew": {
+      "type": "boolean",
+      "title": "Review newly added code",
+      "description": "Review files Claude creates.",
+      "default": true
+    },
+    "band": {
+      "type": "boolean",
+      "title": "Show the review line",
+      "description": "Show a one-line review summary above the prompt.",
+      "default": true
+    },
+    "pane": {
+      "type": "boolean",
+      "title": "Enable /changes",
+      "description": "Let /changes open a pane with every review and its findings.",
+      "default": true
+    },
+    "reviewModel": {
+      "type": "string",
+      "title": "Model for the review",
+      "description": "Which model reviews each change, until a pick in the dropdown above the prompt replaces it for the session. Every review is one model call, counted in the session cost.",
+      "options": ["opus", "sonnet", "haiku"],
+      "default": "opus"
+    },
+    "logFile": {
+      "type": "boolean",
+      "title": "Write a log file",
+      "description": "Write each review, skip and failure to mod-logs/change-review.log in the Claude config folder. File names, code and findings are never written.",
+      "default": true
+    }
+  }
+}

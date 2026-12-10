@@ -1,6 +1,6 @@
 {
   "name": "prompt-polish",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "A button above the prompt that rewrites your rough draft into a clearer one, for you to review before sending.",
   "types": "./types/index.d.ts",
   "userConfig": {
