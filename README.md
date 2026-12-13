@@ -49,7 +49,7 @@ Reviews the code Claude changes, once the turn is over. Each `Edit` or `Write` i
 
 - **Findings go back to Claude.** When a review finds issues, the mod sends them to Claude as a prompt ("An automatic review of the code you just changed found possible problems..."), so it checks each one and fixes the real ones. This repeats at most twice for each prompt of yours, so Claude and the review cannot loop. A prompt you type starts the count again.
 - One line above the prompt: `Review on  4 ✓3 ⚠1 last sent to Claude  [Details]  Model [opus]`, plus `reviewing…` while reviews run and `N queued` while changes wait for the end of the turn.
-- `/changes` opens a pane: counts (reviewed, edited files, new files, with issues), then each review with its time, kind, file, findings and a `sent to Claude` tag.
+- `/changes` opens a pane: a usage line for the session (reviews, input and output tokens the review calls used, retries, failures), counts (reviewed, edited files, new files, with issues), then each review with its time, kind, file, findings and a `sent to Claude` tag.
 - A review that cannot run is shown as `✗`, never as clean, and is never sent to Claude. The edit itself is never blocked or changed. A turn you interrupt, or that ends in an error, is not reviewed.
 
 - **Cut-off answers.** The review's answer limit is 1,500 tokens (it was 700, which failed on larger files). A cut-off answer is retried once with a 3,000-token limit and a request to be brief; if that is cut off too, the findings that arrived whole are kept, and only an answer with none is shown as `✗`. The prompt now says the answer must start with `{`, which keeps it short.

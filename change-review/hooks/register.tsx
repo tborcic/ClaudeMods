@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Kind, Review, Verdict } from '../types'
+import type { Kind, Review, Usage, Verdict } from '../types'
 
 const MOD = 'change-review'
 const PANE = 'change-review'
@@ -46,6 +46,9 @@ const MODELS = ['haiku', 'sonnet', 'opus']
 const isReviewing = atom({ plugin: 'change-review', key: 'isReviewing' } as const, false)
 // Files changed this turn that wait for the review at the end of it.
 const queued = atom({ plugin: 'change-review', key: 'queued' } as const, 0)
+// What the reviews of this session cost, for the pane. Kept across reloads.
+const NO_USAGE: Usage = { reviews: 0, failed: 0, retries: 0, inputTokens: 0, outputTokens: 0 }
+const usage = atom({ plugin: 'change-review', key: 'usage' } as const, NO_USAGE, { shape: 'usage-1' })
 
 const SYSTEM = [
   'You are a strict reviewer of code that an AI assistant just wrote or changed.',
@@ -132,6 +135,9 @@ async function pickModel($: any, fallback: string): Promise<string> {
   return chosen !== null && MODELS.includes(chosen) ? chosen : fallback
 }
 
+// 1234 -> 1.2k
+const fmt = (n: number) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
+
 const baseName = (path: string) => String(path).split(/[\\/]/).pop() || String(path)
 
 // Long code is cut in the middle, keeping the start and the end.
@@ -157,7 +163,9 @@ let rounds = 0
 // Set when the project is too big to list; shell changes are then not tracked.
 let shellOff: string | undefined
 
-type Found = { verdict: Verdict; findings: string[] }
+// `inn` and `out` are the tokens the model calls for this file used (both tries when it retried)
+type Found = { verdict: Verdict; findings: string[]; inn?: number; out?: number; retried?: boolean }
+type Spent = { inn: number; out: number; retried: boolean }
 
 // Reads the model's JSON answer; anything else is a failed review.
 function parseAnswer(text: string): Found | undefined {
@@ -263,9 +271,16 @@ async function scan($: any, root: string): Promise<Snap> {
   return { files, complete }
 }
 
+// Reviews one file and adds what the model calls cost to the answer.
+async function reviewOne($: any, change: Change, model: string): Promise<Found> {
+  const spent: Spent = { inn: 0, out: 0, retried: false }
+  const found = await reviewInner($, change, model, spent)
+  return { ...found, inn: spent.inn, out: spent.out, retried: spent.retried }
+}
+
 // Reviews every change of one file with a model. Never throws: a review that
 // cannot be done comes back as `failed`.
-async function reviewOne($: any, change: Change, model: string): Promise<Found> {
+async function reviewInner($: any, change: Change, model: string, spent: Spent): Promise<Found> {
   try {
     const lang = /\.([A-Za-z0-9]+)$/.exec(change.file)?.[1] ?? 'unknown'
     const parts = [
@@ -302,14 +317,19 @@ async function reviewOne($: any, change: Change, model: string): Promise<Found> 
       await note($, `review failed, ${String(r.reason)}`)
       return failed('The review could not run.')
     }
+    spent.inn += r.usage.input_tokens
+    spent.out += r.usage.output_tokens
     // A cut-off answer is retried once with a bigger cap and a request to be brief.
     if (r.usage.output_tokens >= MAX_TOKENS) {
       await note($, `answer hit the ${MAX_TOKENS}-token cap, retrying once with ${RETRY_TOKENS} and a request to be brief`)
       r = await $.model.complete({ model, system: SYSTEM, prompt: prompt + TERSE, maxTokens: RETRY_TOKENS, timeoutMs: RETRY_TIMEOUT_MS, thinking: false })
+      spent.retried = true
       if (!r.isAnswered) {
         await note($, `retry failed, ${String(r.reason)}`)
         return failed('The review could not run.')
       }
+      spent.inn += r.usage.input_tokens
+      spent.out += r.usage.output_tokens
       if (r.usage.output_tokens >= RETRY_TOKENS) {
         // Still cut off: keep the findings that arrived whole, if any.
         const kept = salvage(r.text)
@@ -326,7 +346,7 @@ async function reviewOne($: any, change: Change, model: string): Promise<Found> 
       await note($, `review failed, the answer was not JSON (${r.text.length} chars)`)
       return failed('The review answer could not be read.')
     }
-    await note($, `reviewed ${change.kind}: ${found.verdict}, ${found.findings.length} findings, ${r.usage.output_tokens} output tokens`)
+    await note($, `reviewed ${change.kind}: ${found.verdict}, ${found.findings.length} findings, ${r.usage.input_tokens} input and ${r.usage.output_tokens} output tokens`)
     return found
   } catch (err) {
     await note($, `review failed: ${String(err)}`)
@@ -342,6 +362,13 @@ async function reviewTurn($: any, batch: Change[], model: string, canSend: boole
     const files = batch.slice(0, MAX_FILES)
     if (batch.length > files.length) await note($, `reviewing ${files.length} of ${batch.length} files, the rest are over the per-turn limit`)
     const found = await Promise.all(files.map(c => reviewOne($, c, model)))
+    await update($, usage, (u: Usage = NO_USAGE) => ({
+      reviews: u.reviews + found.length,
+      failed: u.failed + found.filter(f => f.verdict === 'failed').length,
+      retries: u.retries + found.filter(f => f.retried === true).length,
+      inputTokens: u.inputTokens + found.reduce((n, f) => n + (f.inn ?? 0), 0),
+      outputTokens: u.outputTokens + found.reduce((n, f) => n + (f.out ?? 0), 0),
+    }))
     const withIssues = files.filter((_, i) => found[i].verdict === 'issues')
     const willSend = canSend && withIssues.length > 0
     for (let i = 0; i < files.length; i++) {
@@ -657,6 +684,7 @@ export const register: Register = (on, options) => {
     const nAdded = list.filter(r => r.kind === 'added').length
     const nModified = total - nAdded
     const current = await pickModel($, model)
+    const spend = await read($, usage)
     const room = Math.max(3, Math.floor(((e.viewport?.rows ?? 24) - 12) / 3))
     const recent = list.slice(-room).reverse()
 
@@ -686,6 +714,12 @@ export const register: Register = (on, options) => {
             Edits {hasEdits ? 'on' : 'off'} · New files {hasNew ? 'on' : 'off'} · Shell commands {hasShell ? 'on' : 'off'} · Send back {hasFeedback ? 'on' : 'off'} · Model {current}
           </Text>
         </Box>
+
+        <Text dimColor>
+          {spend.reviews === 0
+            ? 'Usage this session: no reviews yet'
+            : `Usage this session: ${spend.reviews} review(s) · ${fmt(spend.inputTokens)} tokens in · ${fmt(spend.outputTokens)} out${spend.retries > 0 ? ` · ${spend.retries} retried` : ''}${spend.failed > 0 ? ` · ${spend.failed} failed` : ''}`}
+        </Text>
 
         {total === 0 ? (
           <Box flexDirection="column" borderStyle="round" paddingX={1}>

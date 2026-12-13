@@ -22,8 +22,17 @@ export type Review = {
   fedBack: boolean
 }
 
+/** What this session's reviews cost: model calls, in tokens. */
+export type Usage = {
+  reviews: number
+  failed: number
+  retries: number
+  inputTokens: number
+  outputTokens: number
+}
+
 declare module 'claude-code' {
   interface PluginState {
-    'change-review': { reviews: Shaped<Review[]>; isReviewing: boolean; chosenModel: string | null; queued: number }
+    'change-review': { reviews: Shaped<Review[]>; isReviewing: boolean; chosenModel: string | null; queued: number; usage: Shaped<Usage> }
   }
 }

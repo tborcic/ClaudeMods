@@ -1,6 +1,6 @@
 {
   "name": "change-review",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "When Claude finishes a turn, reviews each file it edited or created and sends the findings back to Claude. One line above the prompt shows the result; /changes opens the findings.",
   "types": "./types/index.d.ts",
   "userConfig": {
