@@ -1,6 +1,6 @@
 {
   "name": "change-review",
-  "version": "0.4.1",
+  "version": "0.7.0",
   "description": "When Claude finishes a turn, reviews each file it edited or created and sends the findings back to Claude. One line above the prompt shows the result; /changes opens the findings.",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -58,6 +58,9 @@
       "title": "Write a log file",
       "description": "Write each review, skip and failure to mod-logs/change-review.log in the Claude config folder. File names, code and findings are never written.",
       "default": true
-    }
+    },
+    "maxRounds": {"type": "string", "title": "Times findings go back per prompt", "description": "How often findings are sent to Claude for one prompt of yours, when sending back is on.", "options": ["1", "2", "3"], "default": "2"},
+    "maxFiles": {"type": "string", "title": "Files reviewed per turn", "description": "Each file is one model call.", "options": ["3", "6", "10", "20"], "default": "6"},
+    "bulkLimit": {"type": "string", "title": "Bulk command limit", "description": "A shell command that changes more files than this is not reviewed.", "options": ["6", "12", "25", "50"], "default": "12"}
   }
 }

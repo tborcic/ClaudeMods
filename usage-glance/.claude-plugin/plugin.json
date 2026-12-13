@@ -1,6 +1,6 @@
 {
   "name": "usage-glance",
-  "version": "0.2.1",
+  "version": "0.6.0",
   "description": "One compact line above the prompt with context fill, plan limits, cost and prompt cache, plus /glance for every figure the engine has.",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -21,6 +21,11 @@
       "title": "Write a log file",
       "description": "Write loads, skips and failures to mod-logs/usage-glance.log in the Claude config folder. No figures or text from your session are written.",
       "default": true
-    }
+    },
+    "warnAt": {"type": "string", "title": "Amber from (percent)", "description": "Context and plan limits turn amber at this level.", "options": ["50", "60", "70", "80"], "default": "70"},
+    "dangerAt": {"type": "string", "title": "Red from (percent)", "description": "Context and plan limits turn red at this level.", "options": ["80", "85", "90", "95"], "default": "90"},
+    "showLimits": {"type": "boolean", "title": "Show plan limits on the line", "description": "Plan limit windows and their reset times.", "default": true},
+    "showCost": {"type": "boolean", "title": "Show cost on the line", "description": "The session cost estimate.", "default": true},
+    "showCache": {"type": "boolean", "title": "Show cache on the line", "description": "Whether the prompt cache is warm.", "default": true}
   }
 }

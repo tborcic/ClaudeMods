@@ -1,6 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
+import { arrange, controls, detailsPane, loadSettings, useSettings } from './bar.tsx'
+
 import type { Snapshot } from '../types'
 
 const MOD = 'usage-glance'
@@ -129,16 +131,29 @@ function resetText(iso: string | null, now: number): string {
   return Number.isNaN(at) ? '' : ` ↻${inText(at - now)}`
 }
 
+// Set from the settings when the module loads.
+let warnAt = 70
+let dangerAt = 90
+
 function pctColor(p: number): 'success' | 'warning' | 'error' {
-  return p >= 90 ? 'error' : p >= 70 ? 'warning' : 'success'
+  return p >= dangerAt ? 'error' : p >= warnAt ? 'warning' : 'success'
 }
 
 export const register: Register = (on, options) => {
-  const isOn = options.enabled !== false
-  const hasPane = options.dashboard !== false
-  isLogOn = options.logFile !== false
+  let isOn: boolean, hasPane: boolean, hasLimits: boolean, hasCost: boolean, hasCache: boolean
+  useSettings(options, (o: any) => {
+    isOn = o.enabled !== false
+    hasPane = o.dashboard !== false
+    isLogOn = o.logFile !== false
+    warnAt = Number(o.warnAt) || 70
+    dangerAt = Number(o.dangerAt) || 90
+    hasLimits = o.showLimits !== false
+    hasCost = o.showCost !== false
+    hasCache = o.showCache !== false
+  })
 
   on('session.start', async ($, e, next) => {
+    await loadSettings($)
     await $.command.register({
       name: 'glance',
       description: 'Open every context, plan limit, cost and cache figure in a pane',
@@ -168,6 +183,8 @@ export const register: Register = (on, options) => {
     return { text: 'Usage pane opened.' }
   })
 
+  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => arrange($, e, next))
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (!isOn) {
       $.ui.log(`${MOD}: line hidden, option off`, { to: 'debug' })
@@ -179,8 +196,9 @@ export const register: Register = (on, options) => {
 
     if (s === null) {
       return (
-        <Box>
-          <Text dimColor>Usage: waiting for the first response</Text>
+        <Box gap={2} flexWrap="wrap">
+          <Text dimColor>Usage: waiting</Text>
+          {controls($, $.ui.resolve(e))}
         </Box>
       )
     }
@@ -190,52 +208,48 @@ export const register: Register = (on, options) => {
     const cw = s.compactWindow !== null && s.compactWindow < s.window ? s.compactWindow : s.window
     const cp = s.tokens === null ? null : Math.min(100, Math.round((100 * s.tokens) / cw))
     return (
-      <Box gap={2}>
+      <Box gap={2} flexWrap="wrap">
         <Box>
-          <Text dimColor>Context </Text>
+          <Text dimColor>Ctx </Text>
           {cp === null ? (
-            <Text dimColor>– of {tokensText(cw)}</Text>
+            <Text dimColor>–/{tokensText(cw)}</Text>
           ) : (
-            <Text color={pctColor(cp)}>{`${cp}% (${tokensText(s.tokens ?? 0)}/${tokensText(cw)}${cw < s.window ? `, model ${tokensText(s.window)}` : ""})`}</Text>
+            <Text color={pctColor(cp)}>{`${cp}% ${tokensText(s.tokens ?? 0)}/${tokensText(cw)}`}</Text>
           )}
         </Box>
-        {s.limits.map(l => (
+        {(hasLimits ? s.limits : []).map(l => (
           <Box>
             <Text dimColor>{label(l.kind) + " "}</Text>
             <Text color={pctColor(l.percentUsed)}>{`${l.percentUsed}%`}</Text>
             <Text dimColor>{resetText(l.resetsAt, now)}</Text>
           </Box>
         ))}
-        {hasLine(s.usd) ? (
+        {hasCost && hasLine(s.usd) ? (
           <Box>
-            <Text dimColor>Cost </Text>
             <Text>{`$${(s.usd ?? 0).toFixed(2)}${s.hasUnknownPrice ? "*" : ""}`}</Text>
           </Box>
         ) : null}
-        {hasLine(s.cacheWarm) ? (
+        {hasCache && hasLine(s.cacheWarm) ? (
           <Box>
-            <Text dimColor>Cache </Text>
-            <Text>{s.cacheWarm ? `warm${s.cacheExpiresAt === null ? "" : " " + inText(s.cacheExpiresAt - now)}` : "cold"}</Text>
+            <Text dimColor>cache </Text>
+            <Text>{s.cacheWarm ? (s.cacheExpiresAt === null ? "warm" : inText(s.cacheExpiresAt - now)) : "cold"}</Text>
           </Box>
         ) : null}
+        {controls($, $.ui.resolve(e))}
       </Box>
     )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Progress } = $.ui.resolve(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Text, Progress } = ui
     const now: number = await $.clock.now()
     // A render only reads: ask the engine for the figures and the breakdown.
     let u: any
     try {
       u = await $.session.usage({ breakdown: 'summary', columns: e.props.bodyColumns ?? 80 })
     } catch (err) {
-      return (
-        <Box flexDirection="column">
-          <Text bold size="heading">Usage</Text>
-          <Text color="error">The figures could not be read.</Text>
-        </Box>
-      )
+      return detailsPane($, ui, <Text color="error">The usage figures could not be read.</Text>)
     }
     const ctx = u.context
     const bd = ctx.breakdown
@@ -260,7 +274,7 @@ export const register: Register = (on, options) => {
       ? Object.entries(api).filter((p): p is [string, number] => typeof p[1] === 'number')
       : []
 
-    return (
+    const body = (
       <Box flexDirection="column" gap={1}>
         <Box gap={1}>
           <Text bold size="heading">Usage</Text>
@@ -383,5 +397,6 @@ export const register: Register = (on, options) => {
         <Text dimColor>Lists show the heaviest entries that fit; the counts in each heading are complete.</Text>
       </Box>
     )
+    return detailsPane($, ui, body)
   })
 }

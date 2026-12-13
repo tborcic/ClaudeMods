@@ -1,6 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
+import { arrange, controls, detailsPane, loadSettings, useSettings } from './bar.tsx'
+
 import type { Kind, Review, Usage, Verdict } from '../types'
 
 const MOD = 'change-review'
@@ -9,8 +11,9 @@ const MAX = 60 // reviews kept
 const CAP = 8000 // characters of the final file sent for review
 const HUNK_CAP = 1500 // characters kept of each edit's old and new text
 const MAX_HUNKS = 10 // edits per file sent for review
-const MAX_FILES = 6 // files reviewed per turn
-const MAX_ROUNDS = 2 // times findings are sent back to Claude for one prompt of yours
+// Set from the settings when the module loads.
+let maxFiles = 6 // files reviewed per turn
+let maxRounds = 2 // times findings are sent back to Claude for one prompt of yours
 const MAX_FINDINGS = 4
 const TIMEOUT_MS = 45000
 const MAX_TOKENS = 1500 // first try; it was 700, which cut answers off for larger files
@@ -21,11 +24,11 @@ const LOG_MAX = 200000 // characters kept in the log file
 // Shell commands (Bash, PowerShell): the project's files are listed before and
 // after, and what changed is queued for the review. Limits keep it cheap and quiet.
 const SHELL_TOOLS = ['Bash', 'PowerShell']
-const SCAN_MAX_FILES = 6000 // a project with more source files is not scanned
+const SCAN_maxFiles = 6000 // a project with more source files is not scanned
 const SCAN_MAX_MS = 1500 // time one listing may take; over it, shell changes are not tracked
 const SCAN_MAX_DEPTH = 10
 const FILE_MAX_BYTES = 300000 // bigger files are data or generated, not reviewed
-const BULK = 12 // a command that changes more files than this is a bulk job (formatter, checkout, install), not reviewed
+let bulkLimit = 12 // a command that changes more files than this is a bulk job (formatter, checkout, install), not reviewed
 const QUEUE_MAX = 40
 const DIFF_CAP = 6000 // characters of a git diff sent for review
 // Source files only: no data, docs, lock files or minified output.
@@ -250,7 +253,7 @@ async function scan($: any, root: string): Promise<Snap> {
   while (stack.length > 0) {
     const [dir, depth] = stack.pop() as [string, number]
     const now: number = await $.clock.now()
-    if (files.size >= SCAN_MAX_FILES || now - started > SCAN_MAX_MS) {
+    if (files.size >= SCAN_maxFiles || now - started > SCAN_MAX_MS) {
       complete = false
       break
     }
@@ -359,7 +362,7 @@ async function reviewInner($: any, change: Change, model: string, spent: Spent):
 async function reviewTurn($: any, batch: Change[], model: string, canSend: boolean): Promise<string> {
   await update($, isReviewing, () => true)
   try {
-    const files = batch.slice(0, MAX_FILES)
+    const files = batch.slice(0, maxFiles)
     if (batch.length > files.length) await note($, `reviewing ${files.length} of ${batch.length} files, the rest are over the per-turn limit`)
     const found = await Promise.all(files.map(c => reviewOne($, c, model)))
     await update($, usage, (u: Usage = NO_USAGE) => ({
@@ -405,17 +408,25 @@ async function reviewTurn($: any, batch: Change[], model: string, canSend: boole
 }
 
 export const register: Register = (on, options) => {
-  const isOn = options.enabled !== false
-  const hasEdits = options.reviewEdits !== false
-  const hasNew = options.reviewNew !== false
-  const hasFeedback = options.feedback !== false
-  const hasShell = options.reviewShell !== false
-  const hasBand = options.band !== false
-  const hasPane = options.pane !== false
-  const model = String(options.reviewModel ?? 'opus')
-  isLogOn = options.logFile !== false
+  let isOn: boolean, hasEdits: boolean, hasNew: boolean, hasFeedback: boolean
+  let hasShell: boolean, hasBand: boolean, hasPane: boolean, model: string
+  useSettings(options, (o: any) => {
+    isOn = o.enabled !== false
+    hasEdits = o.reviewEdits !== false
+    hasNew = o.reviewNew !== false
+    hasFeedback = o.feedback !== false
+    hasShell = o.reviewShell !== false
+    hasBand = o.band !== false
+    hasPane = o.pane !== false
+    model = String(o.reviewModel ?? 'opus')
+    isLogOn = o.logFile !== false
+    maxFiles = Number(o.maxFiles) || 6
+    maxRounds = Number(o.maxRounds) || 2
+    bulkLimit = Number(o.bulkLimit) || 12
+  })
 
   on('session.start', async ($, e, next) => {
+    await loadSettings($)
     await $.command.register({
       name: 'changes',
       description: 'Open the reviews of the code Claude changed in a pane',
@@ -503,7 +514,7 @@ export const register: Register = (on, options) => {
   // A shell command can rewrite files without Edit or Write (python scripts,
   // sed -i, Set-Content). The project's source files are listed before and after,
   // and the ones that changed are queued like any other change. Noise limits:
-  // read-only commands are not scanned; a command that changes more than BULK
+  // read-only commands are not scanned; a command that changes more than bulkLimit
   // files (formatter, checkout, install, build) is logged and not reviewed; build
   // folders, dependencies, hidden folders, data and generated files are never
   // listed; a project too big to list in time is left alone for the session.
@@ -529,7 +540,7 @@ export const register: Register = (on, options) => {
       return next(e)
     }
     if (!before.complete) {
-      shellOff = `the project has more than ${SCAN_MAX_FILES} source files or the listing took over ${SCAN_MAX_MS} ms`
+      shellOff = `the project has more than ${SCAN_maxFiles} source files or the listing took over ${SCAN_MAX_MS} ms`
       await note($, `shell changes are not tracked for this session, ${shellOff}`)
       return next(e)
     }
@@ -553,8 +564,8 @@ export const register: Register = (on, options) => {
         $.ui.log(`${MOD}: shell command changed no source file`, { to: 'debug' })
         return ran
       }
-      if (changed.length > BULK) {
-        await note($, `bulk change, a ${e.tool} command changed ${changed.length} files (limit ${BULK}), not reviewed`)
+      if (changed.length > bulkLimit) {
+        await note($, `bulk change, a ${e.tool} command changed ${changed.length} files (limit ${bulkLimit}), not reviewed`)
         $.ui.toast(`Review skipped: a command changed ${changed.length} files`)
         return ran
       }
@@ -578,7 +589,7 @@ export const register: Register = (on, options) => {
   })
 
   // The review runs once the turn is over, over everything changed in it. The
-  // findings then go back to Claude as a prompt, up to MAX_ROUNDS times.
+  // findings then go back to Claude as a prompt, up to maxRounds times.
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId !== undefined) return done // a subagent's turn: leave the queue for the main one
@@ -594,12 +605,12 @@ export const register: Register = (on, options) => {
       await note($, `dropped ${batch.length} queued file(s), the turn ended as ${e.reason}`)
       return done
     }
-    const canSend = hasFeedback && rounds < MAX_ROUNDS
-    if (hasFeedback && !canSend) await note($, `findings will not be sent back, ${MAX_ROUNDS} rounds already used for this prompt`)
+    const canSend = hasFeedback && rounds < maxRounds
+    if (hasFeedback && !canSend) await note($, `findings will not be sent back, ${maxRounds} rounds already used for this prompt`)
     const text = await reviewTurn($, batch, await pickModel($, model), canSend)
     if (text !== '') {
       rounds += 1
-      await note($, `sending the findings back to Claude, round ${rounds} of ${MAX_ROUNDS}, ${text.length} chars`)
+      await note($, `sending the findings back to Claude, round ${rounds} of ${maxRounds}, ${text.length} chars`)
       // Not awaited: the prompt waits for the session to go idle, which is after this hook returns.
       $.prompt.submit({ text }).catch((err: unknown) => {
         $.ui.log(`${MOD}: could not send the findings back: ${String(err)}`, { to: 'debug' })
@@ -607,6 +618,8 @@ export const register: Register = (on, options) => {
     }
     return done
   })
+
+  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => arrange($, e, next))
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (!hasBand) {
@@ -624,7 +637,7 @@ export const register: Register = (on, options) => {
     const last = list[list.length - 1]
 
     return (
-      <Box gap={2}>
+      <Box gap={2} flexWrap="wrap">
         <Box>
           <Text dimColor wrap="truncate">Review </Text>
           <Text color={isOn ? 'success' : 'warning'} wrap="truncate">{isOn ? 'on' : 'off'}</Text>
@@ -646,34 +659,27 @@ export const register: Register = (on, options) => {
             )}
           </Box>
         )}
-        {hasPane ? (
-          <Button
-            key="details"
-            label="Details"
-            hotkey="v"
-            onPress={async () => {
-              const opened = await $.ui.open({ id: PANE, title: 'Code review' })
-              if (!opened.isPlaced) await note($, `pane not drawn: ${opened.reason}`)
+        <Box flexShrink={0}>
+          <Select
+            key="model"
+            label="Model"
+            options={MODELS.map(m => ({ value: m, label: m }))}
+            value={current}
+            onSelect={async (value: string) => {
+              if (!MODELS.includes(value)) return
+              await update($, chosenModel, () => value)
+              await note($, `review model set to ${value} from the band`)
             }}
           />
-        ) : null}
-        <Select
-          key="model"
-          label="Model"
-          options={MODELS.map(m => ({ value: m, label: m }))}
-          value={current}
-          onSelect={async (value: string) => {
-            if (!MODELS.includes(value)) return
-            await update($, chosenModel, () => value)
-            await note($, `review model set to ${value} from the band`)
-          }}
-        />
+        </Box>
+        {controls($, $.ui.resolve(e))}
       </Box>
     )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Text, Button } = ui
     const list = await read($, reviews)
     const busy = await read($, isReviewing)
     const waiting = await read($, queued)
@@ -697,7 +703,7 @@ export const register: Register = (on, options) => {
     const mark = (v: Verdict) => (v === 'ok' ? '✓' : v === 'issues' ? '⚠' : '✗')
     const color = (v: Verdict) => (v === 'ok' ? 'success' : v === 'issues' ? 'warning' : 'error')
 
-    return (
+    const body = (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
           <Box gap={1}>
@@ -708,7 +714,7 @@ export const register: Register = (on, options) => {
           </Box>
           <Text dimColor>
             When Claude finishes a turn, a model reviews every file it edited or created in it (with Edit, Write, or a Bash or PowerShell command), once per file.
-            {hasFeedback ? ` Findings go back to Claude as a prompt, up to ${MAX_ROUNDS} times for each prompt of yours.` : ' Findings are shown here only.'}
+            {hasFeedback ? ` Findings go back to Claude as a prompt, up to ${maxRounds} times for each prompt of yours.` : ' Findings are shown here only.'}
           </Text>
           <Text dimColor>
             Edits {hasEdits ? 'on' : 'off'} · New files {hasNew ? 'on' : 'off'} · Shell commands {hasShell ? 'on' : 'off'} · Send back {hasFeedback ? 'on' : 'off'} · Model {current}
@@ -769,5 +775,6 @@ export const register: Register = (on, options) => {
         )}
       </Box>
     )
+    return detailsPane($, ui, body)
   })
 }

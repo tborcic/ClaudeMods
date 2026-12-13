@@ -1,14 +1,25 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
+import { arrange, controls, detailsPane, loadSettings, useSettings } from './bar.tsx'
+
 const MOD = 'prompt-polish'
 const original = atom({ plugin: 'prompt-polish', key: 'original' } as const, null)
 const isBusy = atom({ plugin: 'prompt-polish', key: 'isBusy' } as const, false)
-// The model picked in the band's dropdown; null means the setting decides.
+// The model picked for this session (the dropdown); null means the settings decide.
 const chosenModel = atom({ plugin: 'prompt-polish', key: 'chosenModel' } as const, null)
-const MODELS = ['haiku', 'sonnet', 'opus']
+// `current` is whatever model the conversation is on when the rewrite runs.
+const MODELS = ['haiku', 'sonnet', 'opus', 'current']
 const isContexting = atom({ plugin: 'prompt-polish', key: 'isContexting' } as const, false)
 const isSuggesting = atom({ plugin: 'prompt-polish', key: 'isSuggesting' } as const, false)
+
+// Set from the settings when the module loads.
+let style = 'balanced'
+const STYLES: Record<string, string> = {
+  concise: ' Keep the rewrite as short as the draft allows.',
+  balanced: '',
+  detailed: ' Spell out the steps and what done looks like, as far as the draft implies them.',
+}
 
 const TIMEOUT_MS = 60000
 const LOG_MAX = 200000 // characters kept in the log file
@@ -33,7 +44,8 @@ const CONTEXT_SYSTEM = [
   "Examples. Reply listed options 1 to 3; draft \"do the second one\" becomes \"Implement option 2 from your last reply: add the retry wrapper in client.ts.\" Reply reported a failing test; draft \"fix it\" becomes \"Fix the failing parseDate test you reported by handling empty strings.\"",
   "Answer with the rewritten prompt alone, no preface, no quotes, no commentary.",
 ].join(" ")
-const REPLY_MAX = 12000 // characters of the last reply sent to the model
+let replyMax = 12000 // characters of the last reply sent to the model
+let rememberPick = false
 
 const two = (n: number) => String(n).padStart(2, '0')
 
@@ -94,10 +106,39 @@ async function note($: any, text: string): Promise<void> {
   await logChain
 }
 
-// The dropdown's pick wins over the setting, for Improve prompt, Improve with context and /polish.
+// The dropdown's pick wins over the setting, for Improve, Improve C and /polish.
 async function pickModel($: any, fallback: string): Promise<string> {
   const chosen = await read($, chosenModel)
   return chosen !== null && MODELS.includes(chosen) ? chosen : fallback
+}
+
+// The name to send to the engine for a picked or configured model.
+async function resolveModel($: any, name: string): Promise<string> {
+  return name === 'current' ? await $.session.model() : name
+}
+
+// Sets the session's pick (null goes back to the settings) and, when asked to,
+// keeps it for later sessions.
+async function setPick($: any, value: string | null): Promise<void> {
+  await update($, chosenModel, () => value)
+  await note($, `model for this session set to ${value ?? 'the default'}`)
+  if (!rememberPick) return
+  try {
+    if (value === null) await $.store.delete('model')
+    else await $.store.set('model', value)
+  } catch (err) {
+    await note($, `the pick was not saved for later sessions: ${String(err)}`)
+  }
+}
+
+async function restorePick($: any): Promise<void> {
+  if (!rememberPick || (await read($, chosenModel)) !== null) return
+  try {
+    const saved = await $.store.get('model')
+    if (typeof saved === 'string' && MODELS.includes(saved)) await update($, chosenModel, () => saved)
+  } catch (err) {
+    await note($, `the saved model pick was not read: ${String(err)}`)
+  }
 }
 
 async function isWorking($: any): Promise<boolean> {
@@ -118,7 +159,7 @@ async function polish($: any, draft: string, model: string): Promise<string> {
   const maxTokens = Math.min(16000, Math.max(2048, Math.ceil(draft.length / 2) + 1024))
   await note($, `start, ${draft.length} chars, model ${model}, cap ${maxTokens} tokens`)
   try {
-    const r = await $.model.complete({ model, system: SYSTEM, prompt: draft, maxTokens, timeoutMs: TIMEOUT_MS, thinking: false })
+    const r = await $.model.complete({ model: await resolveModel($, model), system: SYSTEM + (STYLES[style] ?? ''), prompt: draft, maxTokens, timeoutMs: TIMEOUT_MS, thinking: false })
     if (!r.isAnswered || r.text.trim() === '') {
       await note($, `failed, ${r.isAnswered ? 'empty reply' : String(r.reason)}`)
       return 'Could not improve the prompt'
@@ -162,10 +203,10 @@ async function suggest($: any, model: string): Promise<string> {
       await note($, "suggest skipped, no response to build on")
       return "No response to build on yet"
     }
-    const text = String(reply.text).slice(-REPLY_MAX)
+    const text = String(reply.text).slice(-replyMax)
     const maxTokens = 1024
     await note($, `suggest start, reply ${text.length} chars, model ${model}`)
-    const r = await $.model.complete({ model, system: SUGGEST_SYSTEM, prompt: text, maxTokens, timeoutMs: TIMEOUT_MS, thinking: false })
+    const r = await $.model.complete({ model: await resolveModel($, model), system: SUGGEST_SYSTEM, prompt: text, maxTokens, timeoutMs: TIMEOUT_MS, thinking: false })
     if (!r.isAnswered || r.text.trim() === "") {
       await note($, `suggest failed, ${r.isAnswered ? "empty reply" : String(r.reason)}`)
       return "Could not suggest a prompt"
@@ -213,11 +254,11 @@ async function polishWithReply($: any, draft: string, model: string): Promise<st
       await note($, "context rewrite skipped, no response to build on")
       return "No response to build on yet"
     }
-    const text = String(reply.text).slice(-REPLY_MAX)
+    const text = String(reply.text).slice(-replyMax)
     const maxTokens = Math.min(16000, Math.max(2048, Math.ceil(draft.length / 2) + 1024))
     await note($, `context rewrite start, draft ${draft.length} chars, reply ${text.length} chars, model ${model}`)
     const prompt = `Assistant's last reply:\n${text}\n\nDraft prompt:\n${draft}`
-    const r = await $.model.complete({ model, system: CONTEXT_SYSTEM, prompt, maxTokens, timeoutMs: TIMEOUT_MS, thinking: false })
+    const r = await $.model.complete({ model: await resolveModel($, model), system: CONTEXT_SYSTEM + (STYLES[style] ?? ''), prompt, maxTokens, timeoutMs: TIMEOUT_MS, thinking: false })
     if (!r.isAnswered || r.text.trim() === "") {
       await note($, `context rewrite failed, ${r.isAnswered ? "empty reply" : String(r.reason)}`)
       return "Could not improve the prompt"
@@ -243,11 +284,24 @@ async function polishWithReply($: any, draft: string, model: string): Promise<st
 }
 
 export const register: Register = (on, options) => {
-  const model = String(options.model ?? 'haiku')
-  const suggestModel = String(options.suggestModel ?? 'haiku')
-  isLogOn = options.logFile !== false
+  let model: string, suggestModel: string, contextDefault: string
+  let isEnabled: boolean, hasSuggest: boolean, hasPicker: boolean
+  useSettings(options, (o: any) => {
+    isEnabled = o.enabled !== false
+    hasSuggest = o.suggest !== false
+    model = String(o.model ?? 'haiku')
+    suggestModel = String(o.suggestModel ?? 'haiku')
+    isLogOn = o.logFile !== false
+    style = String(o.style ?? 'balanced')
+    const contextModel = String(o.contextModel ?? 'same')
+    contextDefault = contextModel === 'same' ? model : contextModel
+    replyMax = Number(o.replyLength) || 12000
+    rememberPick = o.rememberModel === true
+    hasPicker = o.picker !== false
+  })
 
   on('session.start', async ($, e, next) => {
+    await loadSettings($)
     await $.command.register({
       name: 'polish',
       description: 'Rewrite the text after it (or the draft in the prompt box) into a clearer prompt',
@@ -257,13 +311,14 @@ export const register: Register = (on, options) => {
     await update($, isBusy, () => false)
     await update($, isSuggesting, () => false)
     await update($, isContexting, () => false)
-    await note($, `loaded: button=${options.enabled !== false} model=${model} suggestModel=${suggestModel}`)
+    await restorePick($)
+    await note($, `loaded: button=${isEnabled} model=${model} suggestModel=${suggestModel}`)
     return next(e)
   })
 
   // Once a prompt is sent, the saved draft is stale: drop it so Undo goes away.
   on('prompt.submit', async ($, e, next) => {
-    if (options.enabled === false) {
+    if (!isEnabled) {
       $.ui.log('prompt-polish: submit hook skipped, option off', { to: 'debug' })
       return next(e)
     }
@@ -275,9 +330,9 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'polish' }, async ($, e) => {
-    if (options.enabled === false) {
+    if (!isEnabled) {
       await note($, '/polish skipped, option off')
-      return { text: 'Improve prompt is turned off in settings.' }
+      return { text: 'Improve is turned off in settings.' }
     }
     // Text after the command wins. The box may still hold the typed command.
     const typed = e.args.trim()
@@ -287,9 +342,10 @@ export const register: Register = (on, options) => {
     return { text: await polish($, draft, await pickModel($, model)) }
   })
 
+  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => arrange($, e, next))
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const hasSuggest = options.suggest !== false
-    if (options.enabled === false) {
+    if (!isEnabled) {
       $.ui.log('prompt-polish: button hidden, option off', { to: 'debug' })
       return next(e)
     }
@@ -301,10 +357,10 @@ export const register: Register = (on, options) => {
     const { Box, Button, Select, Text } = $.ui.resolve(e)
 
     return (
-      <Box gap={2}>
+      <Box gap={2} flexWrap="wrap">
         <Button
           key="polish"
-          label={busy ? 'Improving…' : 'Improve prompt'}
+          label={busy ? 'Improving…' : 'Improve'}
           hotkey="i"
           onPress={async () => {
             const { text } = await $.prompt.read()
@@ -315,19 +371,19 @@ export const register: Register = (on, options) => {
         {hasSuggest ? (
           <Button
             key="context"
-            label={contexting ? "Improving…" : "Improve with context"}
+            label={contexting ? "Improving…" : "Improve C"}
             hotkey="c"
             onPress={async () => {
               const { text } = await $.prompt.read()
               await note($, `context button pressed, ${text.length} chars in the box`)
-              $.ui.toast(await polishWithReply($, text, await pickModel($, model)))
+              $.ui.toast(await polishWithReply($, text, await pickModel($, contextDefault)))
             }}
           />
         ) : null}
         {hasSuggest ? (
           <Button
             key="suggest"
-            label={suggesting ? "Suggesting…" : "Suggest prompt"}
+            label={suggesting ? "Suggesting…" : "Suggest"}
             hotkey="s"
             onPress={async () => {
               await note($, "suggest button pressed")
@@ -359,18 +415,63 @@ export const register: Register = (on, options) => {
         ) : (
           <Text dimColor> </Text>
         )}
-        <Select
-          key="model"
-          label="Model"
-          options={MODELS.map(m => ({ value: m, label: m }))}
-          value={current}
-          onSelect={async (value: string) => {
-            if (!MODELS.includes(value)) return
-            await update($, chosenModel, () => value)
-            await note($, `model for Improve prompt set to ${value} from the band`)
-          }}
-        />
+        {hasPicker ? (
+          <Box flexShrink={0}>
+            <Select
+              key="model"
+              options={MODELS.map(m => ({ value: m, label: m }))}
+              value={current}
+              onSelect={async (value: string) => {
+                if (!MODELS.includes(value)) return
+                await setPick($, value)
+              }}
+            />
+          </Box>
+        ) : null}
+        {controls($, $.ui.resolve(e))}
       </Box>
     )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: MOD }, async ($, e) => {
+    const ui = $.ui.resolve(e)
+    const { Box, Text, Select } = ui
+    const chosen = await read($, chosenModel)
+    const current = await pickModel($, model)
+    const forContext = await pickModel($, contextDefault)
+    const conversation = await $.session.model()
+    const saved = await read($, original)
+    const busy = await isWorking($)
+
+    const body = (
+      <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column">
+          <Text bold>Now</Text>
+          <Text>{busy ? 'A rewrite is running' : 'Idle'}</Text>
+          <Text>{`Improve and /polish use ${current}; Improve C uses ${forContext}; Suggest uses ${suggestModel}`}</Text>
+          <Text dimColor>{`"current" means the conversation's model, now ${conversation}`}</Text>
+          <Select
+            key="session-model"
+            label="Model for this session"
+            options={['default', ...MODELS].map(m => ({ value: m, label: m }))}
+            value={chosen ?? 'default'}
+            onSelect={async (value: string) => {
+              if (value !== 'default' && !MODELS.includes(value)) return
+              await setPick($, value === 'default' ? null : value)
+            }}
+          />
+          <Text>{`Rewrite style: ${style}`}</Text>
+          <Text dimColor>{saved === null ? 'No draft saved for Undo' : `Undo can restore your last draft (${saved.length} characters)`}</Text>
+        </Box>
+        <Box flexDirection="column">
+          <Text bold>Buttons</Text>
+          <Text dimColor>Improve: rewrites the draft in the box. It does not send it.</Text>
+          <Text dimColor>Improve C: improve with context, rewrites the draft using the last reply.</Text>
+          <Text dimColor>Suggest: drafts a next prompt from the last reply.</Text>
+          <Text dimColor>Undo: puts your draft back, until you send a prompt.</Text>
+        </Box>
+      </Box>
+    )
+    return detailsPane($, ui, body)
   })
 }

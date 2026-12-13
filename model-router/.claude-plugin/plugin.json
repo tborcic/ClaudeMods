@@ -1,6 +1,6 @@
 {
   "name": "model-router",
-  "version": "0.6.2",
+  "version": "0.9.0",
   "description": "Chooses haiku, sonnet or opus for each subagent task; leaves agents that already have a model alone. /model-router opens a dashboard of its decisions.",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -25,7 +25,7 @@
     "overview": {
       "type": "boolean",
       "title": "Show the overview line",
-      "description": "Show a one-line summary of the router above the prompt, below the other mods' lines: on or off, subagents counted and models used.",
+      "description": "Show a one-line summary of the router above the prompt: on or off, subagents counted and models used.",
       "default": true
     },
     "logFile": {
@@ -39,6 +39,8 @@
       "title": "Keyword rules before the classifier",
       "description": "Send design/review tasks to opus and short read-only lookups to haiku without asking the classifier.",
       "default": true
-    }
+    },
+    "maxTier": {"type": "string", "title": "Highest model the router picks", "description": "Limits the router's own picks. A model Claude sets itself is left as it is.", "options": ["haiku", "sonnet", "opus"], "default": "opus"},
+    "classifier": {"type": "boolean", "title": "Ask the classifier", "description": "When no keyword rule matches, ask a small model to choose. Off leaves the agent alone.", "default": true}
   }
 }

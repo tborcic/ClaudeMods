@@ -25,6 +25,10 @@ process.stdin.on('end', () => {
     const [, mod, inside] = m
     if (!fs.existsSync(path.join(root, mod, '.claude-plugin', 'plugin.json'))) return // not a mod folder
 
+    // Loaded straight from this repo (install.ps1 -Live): the engine watches it, nothing to copy.
+    const isThisMod = p => path.resolve(p).toLowerCase() === path.join(root, mod).toLowerCase()
+    if (String(process.env.CLAUDE_CODE_PLUGIN_DIRS ?? '').split(path.delimiter).filter(Boolean).some(isThisMod)) return
+
     const devMods = path.join(os.homedir(), '.claude', 'dev-mods')
     // The current session's folder first; else the newest folder that holds this mod.
     let live = path.join(devMods, String(input.session_id ?? ''), mod)

@@ -1,6 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
+import { arrange, controls, detailsPane, loadSettings, useSettings } from './bar.tsx'
+
 import type { Decision, Outcome } from '../types'
 
 type Tier = 'haiku' | 'sonnet' | 'opus'
@@ -45,6 +47,13 @@ function byRule(description: string, prompt: string): { tier: Tier; why: string 
   if (WEAK.test(head)) return { tier: 'opus', why: 'design/review keyword' }
   if (isShortRead && LOOKUP.test(head)) return { tier: 'haiku', why: 'short read-only lookup' }
   return undefined
+}
+
+// The router's own pick, held to the highest model the settings allow.
+function capTier(tier: Tier, max: string): Tier {
+  const order: Tier[] = ['haiku', 'sonnet', 'opus']
+  const limit = order.indexOf(max as Tier)
+  return limit >= 0 && order.indexOf(tier) > limit ? order[limit] : tier
 }
 
 function short(text: string): string {
@@ -165,14 +174,21 @@ async function settle(
 }
 
 export const register: Register = (on, options) => {
-  const skip = String(options.skipAgents ?? '').split(',').map(s => s.trim()).filter(Boolean)
-  const isOn = options.enabled !== false
-  const hasRules = options.useRules !== false
-  const hasDashboard = options.dashboard !== false
-  const hasOverview = options.overview !== false
-  isLogOn = options.logFile !== false
+  let skip: string[], isOn: boolean, hasRules: boolean, hasClassifier: boolean
+  let maxTier: string, hasDashboard: boolean, hasOverview: boolean
+  useSettings(options, (o: any) => {
+    skip = String(o.skipAgents ?? '').split(',').map(s => s.trim()).filter(Boolean)
+    isOn = o.enabled !== false
+    hasRules = o.useRules !== false
+    hasClassifier = o.classifier !== false
+    maxTier = String(o.maxTier ?? 'opus')
+    hasDashboard = o.dashboard !== false
+    hasOverview = o.overview !== false
+    isLogOn = o.logFile !== false
+  })
 
   on('session.start', async ($, e, next) => {
+    await loadSettings($)
     await $.command.register({
       name: 'model-router',
       description: 'Open the model-router dashboard',
@@ -237,8 +253,10 @@ export const register: Register = (on, options) => {
     }
     try {
       if (hasRules) {
-        const hit = byRule(e.description, e.prompt)
-        if (hit !== undefined) {
+        const found = byRule(e.description, e.prompt)
+        if (found !== undefined) {
+          const tier = capTier(found.tier, maxTier)
+          const hit = { tier, why: tier === found.tier ? found.why : `${found.why}, capped at ${tier}` }
           $.ui.status(`routed: ${hit.tier}`)
           await note($, `${hit.tier} by rule (${hit.why})`)
           return settle(
@@ -250,12 +268,17 @@ export const register: Register = (on, options) => {
         }
         await note($, 'no rule matched, asking the classifier')
       }
+      if (!hasClassifier) {
+        await note($, 'skipped, no rule matched and the classifier is off')
+        return left('no rule matched, classifier off')
+      }
       const label = await $.model.classify(`${e.description}\n\n${e.prompt}`.slice(0, 4000), LABELS, { model: 'haiku' })
-      const tier = label?.split(':')[0] as Tier | undefined
-      if (tier === undefined) {
+      const named = label?.split(':')[0] as Tier | undefined
+      if (named === undefined) {
         await note($, 'skipped, classifier named no tier')
         return left('the classifier named no model')
       }
+      const tier = capTier(named, maxTier)
       $.ui.status(`routed: ${tier}`)
       await note($, `${tier} by classifier`)
       return settle(
@@ -270,6 +293,8 @@ export const register: Register = (on, options) => {
     }
   })
 
+  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => arrange($, e, next))
+
   // One short line above the prompt; /model-router has the full dashboard.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (!hasOverview) {
@@ -282,7 +307,7 @@ export const register: Register = (on, options) => {
     const nRouted = list.filter(d => d.outcome === 'rule' || d.outcome === 'classifier').length
 
     return (
-      <Box gap={2}>
+      <Box gap={2} flexWrap="wrap">
         <Box>
           <Text dimColor>Router </Text>
           <Text color={isOn ? 'success' : 'warning'}>{isOn ? 'on' : 'off'}</Text>
@@ -296,21 +321,14 @@ export const register: Register = (on, options) => {
           </Box>
         )}
         <Text dimColor>/model-router for details</Text>
+        {controls($, $.ui.resolve(e))}
       </Box>
     )
   })
 
-  // Put this mod's row last, so it sits below the other mods' rows, next to the prompt.
-  on('ui.render', { component: 'AbovePromptList' }, ($, e, next) => {
-    if (!hasOverview) return next(e)
-    const rows = e.props.rows
-    const mine = rows.filter(r => r.plugin === $.plugin.name)
-    const others = rows.filter(r => r.plugin !== $.plugin.name)
-    return next({ ...e, props: { ...e.props, rows: [...others, ...mine] } })
-  })
-
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Progress, Button } = $.ui.resolve(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Text, Progress, Button } = ui
     const list = await read($, decisions)
 
     const total = list.length
@@ -346,8 +364,9 @@ export const register: Register = (on, options) => {
       <Progress label={label} value={n} max={Math.max(total, 1)} valueText={`${n} (${pct(n)}%)`} />
     )
 
-    return (
+    const body = (
       <Box flexDirection="column" gap={1}>
+        {hasDashboard ? null : <Text color="warning">Recording is off (the Keep the dashboard setting), so no new decisions appear.</Text>}
         <Box flexDirection="column">
           <Box gap={1}>
             <Text bold size="heading">Model router</Text>
@@ -428,5 +447,6 @@ export const register: Register = (on, options) => {
         )}
       </Box>
     )
+    return detailsPane($, ui, body)
   })
 }

@@ -8,18 +8,23 @@ Mods (plugins that change Claude Code's own behaviour or interface), one folder 
 <mod>/.claude-plugin/plugin.json   name, version, description, "types", "userConfig" (settings)
 <mod>/hooks/hooks.json             { "modules": ["./register.tsx"] }   one path only
 <mod>/hooks/register.tsx           export const register: Register = (on, options) => { ... }
+<mod>/hooks/bar.tsx, order.mjs     line arrows and the Details pane frame; identical in all four mods
 <mod>/types/index.d.ts             contract for the mod's saved state (PluginState) and its shared types
 ```
 
 - `model-router`: picks haiku, sonnet or opus for subagents (keyword rules, then a Haiku classifier), skips agents that keep their own model, and records each decision for the `/model-router` dashboard pane.
-- `prompt-polish`: `Improve prompt` button above the prompt box, `Undo`, and `/polish`.
+- `prompt-polish`: `Improve`, `Improve C` and `Suggest` buttons above the prompt box, `Undo`, and `/polish`.
 - `usage-glance`: one-line usage band above the prompt (context, plan limits, cost, cache) kept fresh by the `session.measure` hook, and `/glance` for a pane (the name `/usage` is the built-in and is refused) with every figure from `$.session.usage({ breakdown: 'summary' })`. The band reads the saved snapshot; the pane asks the engine at render time (a render only reads).
 - `change-review`: queues each `Edit` and `Write` that ran, and each source file a `Bash` or `PowerShell` command changed (a second `tool.call` hook lists the project's files via `$.fs.list` before and after, skips read-only commands, skips bulk changes over 12 files, and turns itself off for a session when the project is too big to list; `scan`, `isReadOnly`, `salvage` and `gitDiff` are top-level helpers because they take `$`), a review answer cut off at 1,500 tokens is retried once at 3,000 then salvaged, (`tool.call`, matcher `{ tool: ['Edit', 'Write'] }`, queued only after `next` shows no deny and no `isError`), then at `turn.complete` of the main loop reviews each changed file once and sends the findings back with `$.prompt.submit` (not awaited: it waits for idle, which comes after the hook returns). The loop guard is `rounds`: at most 2 sends per user prompt, reset in a `prompt.submit` hook when the origin is not this plugin. A write over an existing file counts as a modification; a write to a new path is added code. Review is one awaited `$.model.complete` per file that must answer JSON; a failed review is stored as `failed`, never as clean, never sent back, and never blocks an edit. The queue is a module variable, so a reload drops it. Band above the prompt plus `/changes` pane. State keeps only the file's base name and the findings; the log never has file names, code or findings.
+- `hooks/bar.tsx` and `hooks/order.mjs` are copied, not shared, because a mod installs as one folder. Change one, copy it to the other three, and run `node --test tests/order.test.mjs`, which also checks the copies match. A new mod line must be added to `DEFAULT` in `order.mjs`.
+- Each mod draws one pane, with its own name as the pane id: it builds its body and returns `detailsPane($, ui, body)`, which adds the description, recent log lines and settings. `Details` and the mod's slash command open that pane.
 - The engine generates `.claude-plugin/types/` and `tsconfig.json` inside a loaded mod. They are git-ignored; do not commit or hand-edit them.
 
 ## How a mod gets loaded (read this first)
 
-This repo is the source of truth, but the engine does not load from here. It loads from `~/.claude/dev-mods/<session-id>/<mod>/`, where `<session-id>` is the current session's ID.
+First check `CLAUDE_CODE_PLUGIN_DIRS`. If it names the folders of this repo (set up with `install.ps1 -Live`), the engine loads and watches them directly: edit, let the turn end, read the reload notice. Copy nothing. If it names `~/.claude/claudemods/`, run `install.ps1` after an edit.
+
+Otherwise the repo is the source of truth, but the engine does not load from here. It loads from `~/.claude/dev-mods/<session-id>/<mod>/`, where `<session-id>` is the current session's ID.
 
 1. Edit the files here.
 2. Copy `.claude-plugin/plugin.json`, `hooks/*` and `types/index.d.ts` into the live folder, then `cmp` each file to confirm they match. When a file is renamed or deleted here, delete it from the live folder too.
@@ -32,6 +37,7 @@ Mod hot-reloading must be on for the session. Where it is off, start Claude Code
 
 ## Engine rules learned the hard way
 
+- In the desktop app `$.config.list()` holds no plugin rows (only the engine's own), so `$.config.set` cannot change a mod's settings. Each mod calls `useSettings(options, apply)` in `register` and `loadSettings($)` in `session.start` (both in `bar.tsx`): changes made in `Details` are saved in `$.store` and laid over `options`. Read settings from the variables `apply` sets, never from `options` directly.
 - `$` (the engine handle) may only be passed to a function declared at the top level of the module file (a function declaration, or a const bound to one) or imported. A helper declared inside `register` makes the engine refuse the whole file. Put such helpers above `register` and pass any values they need as arguments.
 - JSX needs a `.tsx` module. Elements come from `$.ui.resolve(e)`: `const { Box, Text, Button, Progress } = $.ui.resolve(e)`.
 - Saved values live in `$.state`: declare them in `types/index.d.ts` under the mod's name, create them with `atom(...)` and use `read` / `update` from `claude-code`. A render hook never writes; write from a handler or another event. When a stored value's fields change, change the atom's `shape` tag (`decisions-1` to `decisions-2`), or the old stored value is declined.

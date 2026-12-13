@@ -1,19 +1,19 @@
 {
   "name": "prompt-polish",
-  "version": "0.7.0",
+  "version": "0.12.0",
   "description": "A button above the prompt that rewrites your rough draft into a clearer one, for you to review before sending.",
   "types": "./types/index.d.ts",
   "userConfig": {
     "enabled": {
       "type": "boolean",
-      "title": "Show the Improve prompt button",
+      "title": "Show the Improve button",
       "description": "Show a button above the prompt that rewrites your draft. You still review and send it yourself.",
       "default": true
     },
     "suggest": {
       "type": "boolean",
       "title": "Show the Suggest and context buttons",
-      "description": "Add Suggest prompt (drafts a next prompt from the last response) and Improve with context (rewrites your draft using the last response).",
+      "description": "Add Suggest (drafts a next prompt from the last response) and Improve C (rewrites your draft using the last response).",
       "default": true
     },
     "logFile": {
@@ -24,17 +24,22 @@
     },
     "model": {
       "type": "string",
-      "title": "Model for the rewrite",
-      "description": "Which model rewrites the draft.",
-      "options": ["haiku", "sonnet", "opus"],
+      "title": "Default model for rewrites",
+      "description": "Used by Improve and /polish until you pick another for the session. current means the model the conversation is on.",
+      "options": ["haiku", "sonnet", "opus", "current"],
       "default": "haiku"
     },
     "suggestModel": {
       "type": "string",
-      "title": "Model for Suggest prompt",
-      "description": "Which model drafts the suggested next prompt.",
-      "options": ["haiku", "sonnet", "opus"],
+      "title": "Default model for Suggest",
+      "description": "Which model drafts the suggested next prompt. current means the model the conversation is on.",
+      "options": ["haiku", "sonnet", "opus", "current"],
       "default": "haiku"
-    }
+    },
+    "style": {"type": "string", "title": "Rewrite style", "description": "How long and detailed Improve and Improve C make the rewrite.", "options": ["concise", "balanced", "detailed"], "default": "balanced"},
+    "picker": {"type": "boolean", "title": "Show the Model dropdown", "description": "Show the model picker on the line above the prompt.", "default": true},
+    "contextModel": {"type": "string", "title": "Default model for Improve C", "description": "same follows the default model for rewrites. A model picked for the session wins.", "options": ["same", "haiku", "sonnet", "opus", "current"], "default": "same"},
+    "rememberModel": {"type": "boolean", "title": "Remember the picked model", "description": "Keep the model picked in the dropdown for later sessions too.", "default": false},
+    "replyLength": {"type": "string", "title": "Characters of the last reply to use", "description": "How much of the last reply Suggest and Improve C send to the model.", "options": ["4000", "12000", "24000"], "default": "12000"}
   }
 }
