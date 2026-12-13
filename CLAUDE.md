@@ -61,6 +61,6 @@ Mod hot-reloading must be on for the session. Where it is off, start Claude Code
 
 ## Git
 
-- No remote is set. Do not push unless asked.
+- The remote is `origin` (GitHub, public), and `master` tracks `origin/master`. Do not push unless asked.
 - Commit style: short subject, blank line, one `- ` bullet per change.
 - Git prints LF-to-CRLF warnings on Windows. They are harmless.
